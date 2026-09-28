@@ -12,7 +12,10 @@ export function BodyweightCard({ initialLogs }: { initialLogs: Bodyweight[] }) {
     event.preventDefault(); const value = Number(weight); if (!Number.isFinite(value) || value <= 0 || value >= 500) return setError("Enter a bodyweight between 0 and 500 kg.");
     setSaving(true); setError(null);
     const recordedAt = date ? new Date(date + "T12:00:00").toISOString() : new Date().toISOString();
-    const { data, error: insertError } = await createClient().from("bodyweight_logs").insert({ weight: value, recorded_at: recordedAt }).select("weight, recorded_at").single();
+    const supabase = createClient();
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) { setSaving(false); return setError("Your session has expired. Please log in again."); }
+    const { data, error: insertError } = await supabase.from("bodyweight_logs").insert({ user_id: user.id, weight: value, recorded_at: recordedAt }).select("weight, recorded_at").single();
     setSaving(false); if (insertError) return setError("Could not save bodyweight. Please try again.");
     setLogs((current) => [...current, data as Bodyweight].sort((a, b) => new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime())); setWeight(""); setDate("");
   }
