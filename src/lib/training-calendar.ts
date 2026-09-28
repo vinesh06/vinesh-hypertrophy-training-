@@ -53,3 +53,17 @@ export function localWeekdayLabel(timeZone: string, now = new Date()) {
     weekday: "long",
   }).format(now);
 }
+
+export function localWeekStart(timeZone: string, now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const value = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  const localDate = new Date(Date.UTC(value("year"), value("month") - 1, value("day")));
+  const mondayOffset = (localDate.getUTCDay() + 6) % 7;
+  localDate.setUTCDate(localDate.getUTCDate() - mondayOffset);
+  return localDate.toISOString().slice(0, 10);
+}

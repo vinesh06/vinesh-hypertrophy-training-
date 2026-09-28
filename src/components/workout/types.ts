@@ -28,6 +28,7 @@ export type WorkoutExercise = {
   superset_group: string | null;
   progression_increment: number;
   default_working_weight: number | null;
+  is_active: boolean;
   exercises: { name: string; category: string } | null;
 };
 

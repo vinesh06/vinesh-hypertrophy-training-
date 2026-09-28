@@ -9,8 +9,10 @@ import { Button } from "@/components/ui/button";
 const items = [
   { href: "/app", label: "Home", icon: "⌂", exact: true },
   { href: "/app/workout", label: "Workout", icon: "◐" },
+  { href: "/app/program", label: "Plan", icon: "≡" },
   { href: "/app/history", label: "History", icon: "▤" },
   { href: "/app/progress", label: "Progress", icon: "⌁" },
+  { href: "/app/muscles", label: "Muscles", icon: "◈" },
   { href: "/app/profile", label: "Profile", icon: "◎" },
 ];
 
@@ -21,7 +23,7 @@ function active(pathname: string, href: string, exact?: boolean) {
 function NavLink({ item, mobile = false }: { item: (typeof items)[number]; mobile?: boolean }) {
   const pathname = usePathname();
   const isActive = active(pathname, item.href, item.exact);
-  return <Link href={item.href} className={cn(mobile ? "flex min-h-14 flex-1 flex-col items-center justify-center gap-1 text-[10px] font-medium" : "flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium", isActive ? "bg-lime-300/10 text-lime-200" : "text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200")}>
+  return <Link href={item.href} className={cn(mobile ? "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[10px] font-medium" : "flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium", isActive ? "bg-lime-300/10 text-lime-200" : "text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200")}>
     <span className={cn(mobile ? "text-lg leading-none" : "text-base")}>{item.icon}</span><span>{item.label}</span>
   </Link>;
 }

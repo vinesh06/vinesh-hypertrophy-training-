@@ -15,14 +15,14 @@ function currentWeek(createdAt: string, duration: number) {
 
 export default async function WorkoutPage() {
   const supabase = await createClient();
-  const { data: programData, error: programError } = await supabase.from("programs").select("id, name, duration_weeks, created_at, workout_days(id, day_of_week, name, order_index, workout_exercises(id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, intensity_technique, intensity_note, notes, superset_group, progression_increment, default_working_weight, exercises(name, category)))").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  const { data: programData, error: programError } = await supabase.from("programs").select("id, name, duration_weeks, created_at, workout_days(id, day_of_week, name, order_index, workout_exercises(id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, intensity_technique, intensity_note, notes, superset_group, progression_increment, default_working_weight, is_active, exercises(name, category)))").order("created_at", { ascending: false }).limit(1).maybeSingle();
   if (programError) return <EmptyState title="Training data is unavailable" description="We couldn’t load your program. Check your connection and try again." />;
   const program = programData as Program | null;
   if (!program) return <div className="space-y-7"><PageHeader eyebrow="WORKOUT" title="Your workout space" description="Install your program from Home to begin." /><EmptyState title="No program installed" description="Your 12-week program needs to be installed before you can start a workout." /></div>;
   const now = new Date(); const timeZone = await userTrainingTimeZone(); const week = currentWeek(program.created_at, program.duration_weeks);
   const day = program.workout_days.find((item) => item.day_of_week === localDayOfWeek(timeZone, now));
   if (!day || day.name === "REST") return <div className="space-y-7"><PageHeader eyebrow={"WEEK " + week} title="Rest & recover" description="There is no programmed lifting session today." /><EmptyState title="Recovery day" description="Your next scheduled workout will be ready here when it is time to train." /></div>;
-  const exercises = [...(day.workout_exercises || [])].sort((a, b) => a.order_index - b.order_index);
+  const exercises = [...(day.workout_exercises || []).filter((exercise) => exercise.is_active)].sort((a, b) => a.order_index - b.order_index);
   const [{ data: activeSession }, { data: previousRows }] = await Promise.all([
     supabase.from("workout_sessions").select("id, started_at, completed_at").eq("workout_day_id", day.id).eq("week_number", week).is("completed_at", null).maybeSingle(),
     supabase.rpc("previous_workout_performance", { p_workout_day_id: day.id }),
