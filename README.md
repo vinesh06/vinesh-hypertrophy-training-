@@ -1,36 +1,61 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# VINESH HYPERTROPHY
 
-## Getting Started
+A mobile-first hypertrophy training system for following a structured 12-week program, logging working sets quickly, tracking RIR and progressive overload, and reviewing training history, bodyweight, volume, records, and estimated strength trends.
 
-First, run the development server:
+## Stack
+
+- Next.js 16, React 19, TypeScript, Tailwind CSS
+- Supabase Auth, PostgreSQL, Row Level Security, and RPCs
+- Groq-backed Training Analyst, called only from a server-side route
+
+## Features
+
+- Email/password authentication with protected application routes and persisted SSR sessions.
+- An idempotent 12-week Vinesh Hypertrophy program installer with rest days, supersets, intensity techniques, and exercise-specific progression increments.
+- Start/resume workout sessions, duplicate-safe set logging, editing, previous-performance comparison, rest timers, and completion summaries.
+- Workout history, exercise history, bodyweight tracking, estimated 1RM trends, external-load volume, and personal records.
+- Data-backed progression and consistency insights. The optional Training Analyst receives only authenticated, user-scoped aggregates; it never has direct database access.
+
+## Local setup
 
 ```bash
+npm install
+cp .env.example .env.local
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Set these variables in `.env.local`:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```env
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
+GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-20b
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+`GROQ_API_KEY` is optional. When absent, the Training Analyst accurately reports that it is not configured. Never expose it through a `NEXT_PUBLIC_*` variable.
 
-## Learn More
+## Supabase setup
 
-To learn more about Next.js, take a look at the following resources:
+1. Create a Supabase project and add its URL and publishable key to `.env.local`.
+2. In **Authentication → Providers → Email**, enable Email/password signup and password login. For this development V1 flow, disable **Confirm Email** so signup receives an immediate session.
+3. Apply the SQL migrations in lexical order from [`supabase/migrations`](supabase/migrations):
+   - `0001_hypertrophy_foundation.sql`
+   - `0002_session_program_ownership.sql`
+   - `0003_workout_engine.sql`
+   - `0004_history_progress_analytics.sql`
+4. Sign up or sign in. The authenticated bootstrap RPC installs the program exactly once for each user.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+All private user data is protected by Row Level Security. Do not use a service-role key in this app or place one in a browser-visible environment variable.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Verification
 
-## Deploy on Vercel
+```bash
+npm run lint
+npm run build -- --webpack
+git diff --check
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Deployment
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Deploy to a standard Next.js host such as Vercel. Configure the same environment variables in the host’s server environment. `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are designed for browser use; `GROQ_API_KEY` must remain server-only. Ensure the deployed origin is configured in Supabase Auth if the project’s redirect settings require it.

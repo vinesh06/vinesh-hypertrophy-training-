@@ -1,0 +1,3 @@
+export function ProgressionRecommendation({ weight, increment, reason }: { weight: number; increment: number; reason?: string }) {
+  return <div className="mt-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.07] px-3 py-3"><p className="text-xs font-bold tracking-wide text-lime-200">READY TO PROGRESS</p><p className="mt-1 text-sm text-zinc-300">{reason || "You reached the programmed progression target."}</p><p className="mt-2 text-sm text-zinc-300">Increase next time by <strong className="text-white">{increment} kg</strong> → <strong className="text-white">{(weight + increment).toFixed(2).replace(/\.00$/, "")} kg</strong></p></div>;
+}
