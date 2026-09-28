@@ -3,6 +3,8 @@ import { PageHeader } from "@/components/ui/page-header";
 import { WorkoutEngine } from "@/components/workout/workout-engine";
 import type { LoggedSet, PreviousSet, WorkoutExercise, WorkoutSession } from "@/components/workout/types";
 import { createClient } from "@/lib/supabase/server";
+import { localDayOfWeek } from "@/lib/training-calendar";
+import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 
 type WorkoutDay = { id: string; day_of_week: number; name: string; order_index: number; workout_exercises: WorkoutExercise[] };
 type Program = { id: string; name: string; duration_weeks: number; created_at: string; workout_days: WorkoutDay[] };
@@ -17,8 +19,8 @@ export default async function WorkoutPage() {
   if (programError) return <EmptyState title="Training data is unavailable" description="We couldn’t load your program. Check your connection and try again." />;
   const program = programData as Program | null;
   if (!program) return <div className="space-y-7"><PageHeader eyebrow="WORKOUT" title="Your workout space" description="Install your program from Home to begin." /><EmptyState title="No program installed" description="Your 12-week program needs to be installed before you can start a workout." /></div>;
-  const now = new Date(); const week = currentWeek(program.created_at, program.duration_weeks);
-  const day = program.workout_days.find((item) => item.day_of_week === now.getDay());
+  const now = new Date(); const timeZone = await userTrainingTimeZone(); const week = currentWeek(program.created_at, program.duration_weeks);
+  const day = program.workout_days.find((item) => item.day_of_week === localDayOfWeek(timeZone, now));
   if (!day || day.name === "REST") return <div className="space-y-7"><PageHeader eyebrow={"WEEK " + week} title="Rest & recover" description="There is no programmed lifting session today." /><EmptyState title="Recovery day" description="Your next scheduled workout will be ready here when it is time to train." /></div>;
   const exercises = [...(day.workout_exercises || [])].sort((a, b) => a.order_index - b.order_index);
   const [{ data: activeSession }, { data: previousRows }] = await Promise.all([

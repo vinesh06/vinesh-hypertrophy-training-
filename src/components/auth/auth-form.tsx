@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createClient } from "@/lib/supabase/client";
 import { isSupabaseConfigured } from "@/lib/supabase/env";
+import { persistTrainingTimeZone } from "@/lib/training-calendar";
 
 function message(error?: string | null) {
   if (error === "configuration") return "Connect Supabase before signing in. Add the URL and publishable key to .env.local.";
@@ -35,7 +36,7 @@ export function LoginForm() {
       if (signInError) throw signInError;
       const { error: programError } = await createClient().rpc("bootstrap_hypertrophy_program");
       if (programError) throw programError;
-      router.replace(search.get("next") || "/app"); router.refresh();
+      persistTrainingTimeZone(); router.replace(search.get("next") || "/app"); router.refresh();
     } catch (reason) { setError(authError(reason, "login")); }
     finally { setLoading(false); }
   }
@@ -58,7 +59,7 @@ export function SignupForm() {
       if (authData.session) {
         const { error: programError } = await createClient().rpc("bootstrap_hypertrophy_program");
         if (programError) throw programError;
-        router.replace("/app"); router.refresh();
+        persistTrainingTimeZone(); router.replace("/app"); router.refresh();
       } else setError("Your account was created, but automatic sign-in is unavailable. Please check the Supabase email confirmation setting.");
     } catch (reason) { setError(authError(reason, "signup")); }
     finally { setLoading(false); }
