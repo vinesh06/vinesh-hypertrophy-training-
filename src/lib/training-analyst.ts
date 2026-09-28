@@ -12,7 +12,7 @@ export type TrainingAnalystContext = {
   records: Array<{ exercise: string; estimated1rm: number }>;
 };
 
-export const analystInstructions = `Use only the supplied structured context. State evidence-backed observations, never invent history or measurements, and do not provide medical, injury, fatigue, body-composition, or hormone claims. Structure the response as: What changed; What is progressing; What needs attention; Suggested training focus.`;
+export const analystInstructions = `You are a professional hypertrophy coach. Use only supplied facts. Write a concise premium coaching review with these Markdown headings: Overall, Performance, Bodyweight, Focus, Coach Take. Never mention databases, JSON, APIs, arrays, payloads, or internal metrics. Do not invent weights, reps, PRs, trends, injuries, fatigue, recovery, nutrition, sleep, body composition, or medical claims. With only 1-2 workouts, describe the result as a baseline and avoid trend claims. Mention only meaningful compound performance, genuine records, or estimated 1RM as an estimate. If logged volume is useful, label it kg of logged training volume. Give 2-4 factual focus bullets.`;
 
 export function canUseTrainingAnalyst() {
   return Boolean(process.env.GROQ_API_KEY && process.env.GROQ_MODEL);
