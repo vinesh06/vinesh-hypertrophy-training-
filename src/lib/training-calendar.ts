@@ -9,7 +9,9 @@ const weekdayIndexes: Record<string, number> = {
   Sat: 6,
 };
 
-export function isSupportedTimeZone(value: string | undefined): value is string {
+export function isSupportedTimeZone(
+  value: string | undefined,
+): value is string {
   if (!value) return false;
 
   try {
@@ -34,7 +36,11 @@ export function persistTrainingTimeZone() {
 
   if (current === encodedTimeZone) return false;
 
-  document.cookie = TRAINING_TIME_ZONE_COOKIE + "=" + encodedTimeZone + "; Path=/; Max-Age=31536000; SameSite=Lax";
+  document.cookie =
+    TRAINING_TIME_ZONE_COOKIE +
+    "=" +
+    encodedTimeZone +
+    "; Path=/; Max-Age=31536000; SameSite=Lax";
   return true;
 }
 
@@ -61,9 +67,31 @@ export function localWeekStart(timeZone: string, now = new Date()) {
     month: "2-digit",
     day: "2-digit",
   }).formatToParts(now);
-  const value = (type: string) => Number(parts.find((part) => part.type === type)?.value);
-  const localDate = new Date(Date.UTC(value("year"), value("month") - 1, value("day")));
+  const value = (type: string) =>
+    Number(parts.find((part) => part.type === type)?.value);
+  const localDate = new Date(
+    Date.UTC(value("year"), value("month") - 1, value("day")),
+  );
   const mondayOffset = (localDate.getUTCDay() + 6) % 7;
   localDate.setUTCDate(localDate.getUTCDate() - mondayOffset);
   return localDate.toISOString().slice(0, 10);
+}
+
+/** Calendar date in the athlete's configured training time zone (YYYY-MM-DD). */
+export function localDateKey(timeZone: string, value = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(value);
+  const part = (type: string) =>
+    parts.find((item) => item.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+export function addDaysToDateKey(dateKey: string, days: number) {
+  const date = new Date(`${dateKey}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }
