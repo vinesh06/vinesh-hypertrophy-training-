@@ -132,6 +132,32 @@ export default async function AppHomePage() {
   const completedDayIds = new Set(
     completedThisWeek.map((session) => session.workout_day_id),
   );
+  const workoutDaysById = new Map(
+    (program?.workout_days || []).map((day) => [day.id, day]),
+  );
+  const scheduledCompletedDayIds = new Set(
+    completedThisWeek
+      .filter((session) => {
+        const day = workoutDaysById.get(session.workout_day_id);
+        return (
+          day &&
+          session.completed_at &&
+          localDayOfWeek(timeZone, new Date(session.completed_at)) ===
+            day.day_of_week
+        );
+      })
+      .map((session) => session.workout_day_id),
+  );
+  const rescheduledNamesByActualDay = completedThisWeek.reduce<
+    Record<number, string[]>
+  >((result, session) => {
+    const day = workoutDaysById.get(session.workout_day_id);
+    if (!day || !session.completed_at) return result;
+    const actualDay = localDayOfWeek(timeZone, new Date(session.completed_at));
+    if (actualDay !== day.day_of_week)
+      result[actualDay] = [...(result[actualDay] || []), day.name];
+    return result;
+  }, {});
   const plannedDays = (program?.workout_days || []).filter(
     (day) =>
       day.name !== "REST" &&
@@ -140,7 +166,9 @@ export default async function AppHomePage() {
   const completedWorkouts = plannedDays.filter((day) =>
     completedDayIds.has(day.id),
   ).length;
-  const todayCompleted = Boolean(today && completedDayIds.has(today.id));
+  const todayCompleted = Boolean(
+    today && scheduledCompletedDayIds.has(today.id),
+  );
   const weekWorkouts: WeeklyWorkout[] = (program?.workout_days || []).map(
     (day) => {
       const isWorkout =
@@ -151,9 +179,12 @@ export default async function AppHomePage() {
           id: day.id,
           dayOfWeek: day.day_of_week,
           name: day.name,
-          status: "rest",
+          status: rescheduledNamesByActualDay[day.day_of_week]?.length
+            ? "rescheduled"
+            : "rest",
+          rescheduledNames: rescheduledNamesByActualDay[day.day_of_week],
         };
-      if (completedDayIds.has(day.id))
+      if (scheduledCompletedDayIds.has(day.id))
         return {
           id: day.id,
           dayOfWeek: day.day_of_week,

@@ -1,13 +1,14 @@
 import { Card } from "@/components/ui/card";
 
 export type WeeklyWorkoutStatus =
-  "completed" | "in-progress" | "scheduled" | "missed" | "rest";
+  "completed" | "in-progress" | "scheduled" | "missed" | "rest" | "rescheduled";
 
 export type WeeklyWorkout = {
   id: string;
   dayOfWeek: number;
   name: string;
   status: WeeklyWorkoutStatus;
+  rescheduledNames?: string[];
 };
 
 type MuscleSummary = { name: string; directSets: number };
@@ -18,6 +19,7 @@ const statusLabel: Record<WeeklyWorkoutStatus, string> = {
   scheduled: "Scheduled",
   missed: "Missed",
   rest: "Rest",
+  rescheduled: "Rescheduled",
 };
 
 const statusStyle: Record<WeeklyWorkoutStatus, string> = {
@@ -26,6 +28,7 @@ const statusStyle: Record<WeeklyWorkoutStatus, string> = {
   scheduled: "border-white/10 bg-white/[0.04] text-zinc-300",
   missed: "border-orange-300/25 bg-orange-300/[0.09] text-orange-100",
   rest: "border-white/[0.06] bg-black/10 text-zinc-600",
+  rescheduled: "border-sky-300/25 bg-sky-300/10 text-sky-100",
 };
 
 const dayLabel = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -88,7 +91,9 @@ export function WeeklyTrainingOverview({
                       ? "Now"
                       : workout.status === "missed"
                         ? "Missed"
-                        : "Plan"}
+                        : workout.status === "rescheduled"
+                          ? "Moved"
+                          : "Plan"}
               </span>
             </div>
           ))}
@@ -106,8 +111,24 @@ export function WeeklyTrainingOverview({
           <i className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-orange-200" />
           Missed
         </span>
+        <span>
+          <i className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-sky-200" />
+          Rescheduled
+        </span>
         <span>Scheduled workouts remain available on their calendar day.</span>
       </div>
+      {workouts.some((workout) => workout.rescheduledNames?.length) ? (
+        <div className="mt-3 space-y-1 text-xs text-sky-100">
+          {workouts
+            .filter((workout) => workout.rescheduledNames?.length)
+            .map((workout) => (
+              <p key={workout.id}>
+                {dayLabel[workout.dayOfWeek]} · Rescheduled{" "}
+                {workout.rescheduledNames!.join(", ")} completed.
+              </p>
+            ))}
+        </div>
+      ) : null}
       <div className="mt-5 border-t border-white/[0.07] pt-4">
         <div className="flex items-baseline justify-between gap-3">
           <p className="text-xs font-bold tracking-[0.12em] text-zinc-500">
