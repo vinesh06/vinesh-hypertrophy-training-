@@ -23,11 +23,11 @@ export function MissedWorkoutPicker({
   return (
     <Card className="border-sky-300/15 bg-sky-300/[0.04]">
       <p className="text-xs font-bold tracking-[0.14em] text-sky-100">
-        MISSED A WORKOUT?
+        {open ? "MISSED WORKOUTS" : "MISSED A WORKOUT?"}
       </p>
       <p className="mt-2 text-sm leading-6 text-zinc-400">
-        Your programme stays on its normal calendar. You can explicitly train
-        one missed workout today without changing its identity.
+        Your programme stays on its normal calendar. Choose one to train today
+        without moving or changing the scheduled workout.
       </p>
       <Button
         variant="secondary"
@@ -53,8 +53,8 @@ export function MissedWorkoutPicker({
                   {workout.inProgress ? "In progress" : "Missed"}
                 </span>
               </span>
-              <span className="text-xs font-semibold text-lime-200">
-                {workout.inProgress ? "Resume →" : "Train →"}
+              <span className="max-w-[45%] text-right text-xs font-semibold leading-4 text-lime-200">
+                {workout.inProgress ? "Resume →" : `Train ${workout.name} →`}
               </span>
             </Link>
           ))}

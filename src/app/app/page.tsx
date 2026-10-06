@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/states";
 import { PageHeader } from "@/components/ui/page-header";
@@ -249,6 +248,9 @@ export default async function AppHomePage() {
     : todayCompleted
       ? "COMPLETED"
       : "SCHEDULED";
+  const hasMissedWorkout = weekWorkouts.some(
+    (workout) => workout.status === "missed",
+  );
   return (
     <div className="mx-auto max-w-5xl space-y-7">
       <PageHeader
@@ -289,16 +291,27 @@ export default async function AppHomePage() {
                   </p>
                 </div>
                 {isRest ? (
-                  <Badge className="w-fit">RECOVERY DAY</Badge>
+                  <div className="flex flex-col items-start gap-3 sm:items-end">
+                    <Badge className="w-fit">RECOVERY DAY</Badge>
+                    <Link
+                      href="/app/workout"
+                      className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] px-4 text-sm font-semibold text-white transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] sm:w-auto"
+                    >
+                        {hasMissedWorkout
+                          ? "Train missed workout →"
+                          : "Workout options →"}
+                    </Link>
+                  </div>
                 ) : (
-                  <Link href={todayCompleted ? "/app/history" : "/app/workout"}>
-                    <Button className="w-full sm:w-auto">
+                  <Link
+                    href={todayCompleted ? "/app/history" : "/app/workout"}
+                    className="inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-lime-300 px-4 text-sm font-semibold text-zinc-950 transition-colors hover:bg-lime-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] sm:w-auto"
+                  >
                       {activeSession
                         ? "Continue Workout →"
                         : todayCompleted
                           ? "View History →"
                           : "Start Workout →"}
-                    </Button>
                   </Link>
                 )}
               </div>
@@ -430,11 +443,17 @@ export default async function AppHomePage() {
               programmed targets—never guesses.
             </p>
             <div className="mt-4 flex gap-3">
-              <Link href="/app/progress">
-                <Button variant="secondary">View Progress</Button>
+              <Link
+                href="/app/progress"
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] px-4 text-sm font-semibold text-white transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+              >
+                View Progress
               </Link>
-              <Link href="/app/history">
-                <Button variant="ghost">View History</Button>
+              <Link
+                href="/app/history"
+                className="inline-flex min-h-11 items-center justify-center rounded-xl px-4 text-sm font-semibold text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+              >
+                View History
               </Link>
             </div>
           </Card>

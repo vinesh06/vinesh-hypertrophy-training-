@@ -29,6 +29,7 @@ function SetRow({
   completed,
   previous,
   recommendedWeight,
+  isCurrent,
   disabled,
   onComplete,
 }: {
@@ -37,6 +38,7 @@ function SetRow({
   completed?: LoggedSet;
   previous?: PreviousSet;
   recommendedWeight: number | null;
+  isCurrent: boolean;
   disabled: boolean;
   onComplete: (value: {
     weight: number;
@@ -125,10 +127,22 @@ function SetRow({
     else setEditing(false);
   }
   return (
-    <div className="mt-3 rounded-xl border border-white/[0.08] bg-black/15 p-3">
+    <div
+      className={
+        "mt-3 rounded-xl border p-3 transition-colors " +
+        (isCurrent
+          ? "border-lime-300/35 bg-lime-300/[0.045] shadow-[0_0_0_1px_rgba(190,242,100,0.04)]"
+          : "border-white/[0.08] bg-black/15")
+      }
+    >
       <div className="mb-3 flex items-center justify-between">
-        <p className="text-xs font-bold tracking-wide text-zinc-300">
-          {editing ? "EDIT SET " : "SET "}
+        <p
+          className={
+            "text-xs font-bold tracking-wide " +
+            (isCurrent ? "text-lime-200" : "text-zinc-300")
+          }
+        >
+          {editing ? "EDIT SET " : isCurrent ? "CURRENT SET " : "SET "}
           {setNumber}
         </p>
         {targetRir(exercise.rir_target, setNumber, exercise.target_sets) !==
@@ -152,6 +166,7 @@ function SetRow({
             max="1999.99"
             step="0.25"
             inputMode="decimal"
+            enterKeyHint="next"
             className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60"
           />
         </label>
@@ -166,6 +181,7 @@ function SetRow({
             max="200"
             step="1"
             inputMode="numeric"
+            enterKeyHint="next"
             className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60"
           />
         </label>
@@ -180,6 +196,7 @@ function SetRow({
             max="10"
             step="0.5"
             inputMode="decimal"
+            enterKeyHint="done"
             className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60"
           />
         </label>
@@ -230,6 +247,13 @@ export function WorkoutExerciseCard({
   ) => Promise<SaveResult>;
 }) {
   const completed = [...loggedSets].sort((a, b) => a.set_number - b.set_number);
+  const nextSetNumber = Array.from(
+    { length: exercise.target_sets },
+    (_, index) => index + 1,
+  ).find(
+    (setNumber) =>
+      !completed.some((set) => set.set_number === setNumber),
+  );
   const highestWeight = Math.max(...completed.map((set) => set.weight), 0);
   const progression = getProgressionStatus({
     current: completed,
@@ -287,19 +311,33 @@ export function WorkoutExerciseCard({
         />
       ) : null}
       <PreviousPerformance sets={previousSets} />
-      <div className="mt-3 rounded-xl border border-sky-300/15 bg-sky-300/[0.05] px-3 py-2">
-        <p className="text-[10px] font-bold tracking-[0.14em] text-sky-100">
-          TODAY · {recommendation.label.toUpperCase()}
-        </p>
-        <p className="mt-1 text-sm font-medium text-white">
-          {recommendation.weight !== null
-            ? `${recommendation.weight.toFixed(2).replace(/\.00$/, "")} kg`
-            : "Choose a controlled load"}{" "}
-          <span className="font-normal text-zinc-400">
-            · Aim {exercise.rep_min}–{exercise.rep_max} reps
+      <div className="mt-4 rounded-xl border border-sky-300/15 bg-sky-300/[0.05] p-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-bold tracking-[0.14em] text-sky-100">
+              TODAY&apos;S TARGET
+            </p>
+            <p className="mt-1 text-lg font-semibold tracking-tight text-white">
+              {recommendation.weight !== null
+                ? `${recommendation.weight.toFixed(2).replace(/\.00$/, "")} kg`
+                : "Choose a controlled load"}
+            </p>
+          </div>
+          <span className="rounded-full border border-sky-200/10 bg-sky-200/[0.06] px-2 py-1 text-[10px] font-bold text-sky-100">
+            {recommendation.label.toUpperCase()}
           </span>
-        </p>
-        <p className="mt-1 text-xs leading-5 text-zinc-400">
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1.5 text-xs text-zinc-300">
+          <span className="rounded-md bg-black/20 px-2 py-1">
+            {exercise.rep_min}–{exercise.rep_max} reps
+          </span>
+          {exercise.rir_target ? (
+            <span className="rounded-md bg-black/20 px-2 py-1">
+              RIR {exercise.rir_target}
+            </span>
+          ) : null}
+        </div>
+        <p className="mt-2 text-xs leading-5 text-zinc-400">
           {recommendation.detail}
         </p>
       </div>
@@ -317,6 +355,7 @@ export function WorkoutExerciseCard({
                 ? null
                 : recommendation.weight
             }
+            isCurrent={nextSetNumber === setNumber}
             disabled={!sessionActive}
             onComplete={(value) => onSaveSet(exercise.id, setNumber, value)}
           />

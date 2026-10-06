@@ -24,6 +24,7 @@ export function WorkoutEngine({
   weekNumber,
   workoutDayId,
   workoutName,
+  scheduledDayLabel,
   exercises,
   initialSession,
   initialLogs,
@@ -34,6 +35,7 @@ export function WorkoutEngine({
   weekNumber: number;
   workoutDayId: string;
   workoutName: string;
+  scheduledDayLabel: string;
   exercises: WorkoutExercise[];
   initialSession: WorkoutSession | null;
   initialLogs: LoggedSet[];
@@ -183,12 +185,15 @@ export function WorkoutEngine({
               {workoutName}
             </h1>
             <p className="mt-1 text-sm text-zinc-500">
-              {exercises.length} exercises · {completedExercises}/
-              {exercises.length} complete
+              {rescheduled
+                ? `Training today · originally scheduled ${scheduledDayLabel}`
+                : scheduledDayLabel}
+              {" · "}
+              {exercises.length} exercises · {completedExercises}/{exercises.length} complete
             </p>
             {rescheduled ? (
               <p className="mt-2 text-xs font-semibold tracking-wide text-sky-100">
-                RESCHEDULED WORKOUT · ORIGINAL PROGRAM IDENTITY PRESERVED
+                RESCHEDULED · PROGRAMME IDENTITY PRESERVED
               </p>
             ) : null}
           </div>

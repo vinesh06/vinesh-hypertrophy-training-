@@ -206,6 +206,7 @@ export default async function WorkoutPage({
       weekNumber={week}
       workoutDayId={day.id}
       workoutName={day.name}
+      scheduledDayLabel={weekdayLabels[day.day_of_week]}
       rescheduled={Boolean(selectedRescheduledDay)}
       exercises={exercises}
       initialSession={session}
