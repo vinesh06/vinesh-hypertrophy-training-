@@ -6,10 +6,31 @@ import { PageHeader } from "@/components/ui/page-header";
 import { createClient } from "@/lib/supabase/server";
 
 type Set = { id: string; set_number: number; weight: number; reps: number; rir_actual: number | null; workout_exercises: { intensity_technique: string | null; intensity_note: string | null; exercises: { id: string; name: string } | null } | null };
+type RebuiltSet = { id: string; set_kind: "warmup" | "working"; set_number: number; load_kg: number | null; assistance_kg: number | null; reps: number; rir_actual: number | null };
+type RebuiltExercise = { id: string; exercise_name_snapshot: string; training_set_logs: RebuiltSet[] | null };
+type RebuiltSession = { started_at: string; completed_at: string; training_program_slots: { name: string } | { name: string }[] | null; training_session_exercises: RebuiltExercise[] | null };
+
+function formatRebuiltSet(set: RebuiltSet) {
+  const load = set.assistance_kg !== null ? `${set.assistance_kg} kg assistance` : set.load_kg !== null ? `${set.load_kg} kg` : "Bodyweight";
+  return `${load} × ${set.reps}${set.rir_actual !== null ? ` @ ${set.rir_actual} RIR` : ""}`;
+}
+
+function RebuiltSessionDetail({ session }: { session: RebuiltSession }) {
+  const slot = Array.isArray(session.training_program_slots) ? session.training_program_slots[0] || null : session.training_program_slots;
+  const exercises = session.training_session_exercises || [];
+  const duration = Math.max(1, Math.round((new Date(session.completed_at).getTime() - new Date(session.started_at).getTime()) / 60000));
+  return <div className="mx-auto max-w-3xl space-y-6"><PageHeader eyebrow="REBUILT PROGRAMME" title={slot?.name || "Training session"} description={new Intl.DateTimeFormat("en", { day: "numeric", month: "long", year: "numeric" }).format(new Date(session.completed_at)) + " · " + duration + " min"} />{exercises.map((exercise) => { const sets = exercise.training_set_logs || []; const working = sets.filter((set) => set.set_kind === "working"); const warmups = sets.filter((set) => set.set_kind === "warmup"); return <Card key={exercise.id}><div className="flex items-start justify-between gap-3"><div><p className="text-lg font-semibold">{exercise.exercise_name_snapshot}</p><p className="mt-1 text-xs text-zinc-500">Actual exercise performed</p></div><Badge>{working.length} WORKING</Badge></div>{warmups.length ? <div className="mt-4"><p className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">WARM-UPS</p><div className="mt-2 space-y-2">{warmups.sort((a, b) => a.set_number - b.set_number).map((set) => <p key={set.id} className="rounded-xl bg-black/20 px-3 py-2 text-sm text-zinc-400">{formatRebuiltSet(set)}</p>)}</div></div> : null}<div className="mt-4"><p className="text-[10px] font-bold tracking-[0.14em] text-lime-200">WORKING SETS</p><div className="mt-2 space-y-2">{working.sort((a, b) => a.set_number - b.set_number).map((set) => <p key={set.id} className="rounded-xl bg-black/20 px-3 py-2 text-sm text-zinc-200">{formatRebuiltSet(set)}</p>)}</div></div></Card>; })}</div>;
+}
+
 export default async function SessionDetailPage({ params }: PageProps<"/app/history/[sessionId]">) {
   const { sessionId } = await params; const supabase = await createClient();
   const { data } = await supabase.from("workout_sessions").select("id, week_number, started_at, completed_at, workout_days(name), set_logs(id, set_number, weight, reps, rir_actual, workout_exercises(intensity_technique, intensity_note, exercises(id, name)))").eq("id", sessionId).not("completed_at", "is", null).maybeSingle();
-  if (!data) notFound();
+  if (!data) {
+    if (process.env.ENABLE_REBUILT_TRAINING !== "true") notFound();
+    const { data: rebuiltData } = await supabase.from("training_sessions").select("started_at, completed_at, training_program_slots(name), training_session_exercises(id, exercise_name_snapshot, training_set_logs(id, set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))").eq("id", sessionId).not("completed_at", "is", null).maybeSingle();
+    if (!rebuiltData) notFound();
+    return <RebuiltSessionDetail session={rebuiltData as unknown as RebuiltSession} />;
+  }
   const rawSession = data as unknown as { week_number: number; started_at: string; completed_at: string; workout_days: { name: string }[] | null; set_logs: { id: string; set_number: number; weight: number; reps: number; rir_actual: number | null; workout_exercises: { intensity_technique: string | null; intensity_note: string | null; exercises: { id: string; name: string }[] | null }[] | null }[] };
   const session = { ...rawSession, workout_days: Array.isArray(rawSession.workout_days) ? rawSession.workout_days[0] || null : rawSession.workout_days, set_logs: rawSession.set_logs.map((set) => ({ ...set, workout_exercises: Array.isArray(set.workout_exercises) ? set.workout_exercises[0] || null : set.workout_exercises })).map((set) => ({ ...set, workout_exercises: set.workout_exercises ? { ...set.workout_exercises, exercises: Array.isArray(set.workout_exercises.exercises) ? set.workout_exercises.exercises[0] || null : set.workout_exercises.exercises } : null })) } as { week_number: number; started_at: string; completed_at: string; workout_days: { name: string } | null; set_logs: Set[] };
   const duration = Math.max(1, Math.round((new Date(session.completed_at).getTime() - new Date(session.started_at).getTime()) / 60000));

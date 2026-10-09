@@ -1,0 +1,183 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { ProgressBar } from "@/components/ui/progress-bar";
+import { applyTrainingAlternative, formatTrainingSet, isWorkingPrescriptionComplete, partitionTrainingSets, validateTrainingSetDraft } from "@/lib/training-rebuild-logic.mjs";
+import type { TrainingAlternative, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog } from "@/lib/training-rebuild-types";
+import { RestTimer } from "./rest-timer";
+
+type SaveResult = { success: boolean; message?: string };
+type PreviousWorkingSet = Pick<TrainingSetLog, "set_number" | "load_kg" | "assistance_kg" | "reps" | "rir_actual">;
+
+function restText(seconds: number) {
+  return seconds % 60 === 0 ? `${seconds / 60} min rest` : `${Math.floor(seconds / 60)}m ${seconds % 60}s rest`;
+}
+
+function LoadField({
+  loggingUnit,
+  value,
+  onChange,
+}: {
+  loggingUnit: TrainingSessionExercise["loggingUnit"];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  if (loggingUnit === "bodyweight") {
+    return <div className="rounded-lg border border-white/[0.08] bg-white/[0.035] px-3 py-2"><p className="text-[10px] font-bold tracking-wide text-zinc-500">LOAD</p><p className="mt-1 text-sm font-semibold text-zinc-200">Bodyweight</p></div>;
+  }
+  const assistance = loggingUnit === "assistance_kg";
+  return <label className="block text-[10px] font-bold tracking-wide text-zinc-500">{assistance ? "ASSISTANCE (KG)" : "LOAD (KG)"}<input aria-label={assistance ? "Assistance in kilograms" : "Load in kilograms"} value={value} onChange={(event) => onChange(event.target.value)} type="number" min="0" max={assistance ? 500 : 2000} step="0.25" inputMode="decimal" className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60" /></label>;
+}
+
+function TrainingSetForm({
+  exercise,
+  kind,
+  setNumber,
+  saving,
+  onSave,
+}: {
+  exercise: TrainingSessionExercise;
+  kind: TrainingSetDraft["set_kind"];
+  setNumber: number;
+  saving: boolean;
+  onSave: (draft: TrainingSetDraft) => Promise<SaveResult>;
+}) {
+  const [load, setLoad] = useState("");
+  const [reps, setReps] = useState("");
+  const [rir, setRir] = useState(kind === "working" ? String(exercise.rirTarget) : "");
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    const parsedLoad = load.trim() === "" ? null : Number(load);
+    const parsedReps = Number(reps);
+    const parsedRir = rir.trim() === "" ? null : Number(rir);
+    const draft: TrainingSetDraft = {
+      set_kind: kind,
+      set_number: setNumber,
+      load_kg: exercise.loggingUnit === "external_load_kg" ? parsedLoad : null,
+      assistance_kg: exercise.loggingUnit === "assistance_kg" ? parsedLoad : null,
+      reps: parsedReps,
+      rir_actual: parsedRir,
+    };
+    const validationError = validateTrainingSetDraft(exercise.loggingUnit, draft);
+    if (validationError) return setError(validationError);
+    setError(null);
+    const result = await onSave(draft);
+    if (!result.success) return setError(result.message || "Set could not be saved. Try again.");
+    setLoad(""); setReps(""); setRir(kind === "working" ? String(exercise.rirTarget) : "");
+  }
+
+  return <div className="mt-3 rounded-xl border border-white/[0.08] bg-black/15 p-3"><div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs font-bold tracking-wide text-zinc-300">{kind === "warmup" ? "WARM-UP" : "WORKING"} SET {setNumber}</p>{kind === "working" ? <span className="text-xs text-zinc-500">Target {exercise.rirTarget} RIR</span> : null}</div><div className="grid grid-cols-3 gap-2"><LoadField loggingUnit={exercise.loggingUnit} value={load} onChange={setLoad} /><label className="block text-[10px] font-bold tracking-wide text-zinc-500">REPS<input aria-label={`${kind} set ${setNumber} reps`} value={reps} onChange={(event) => setReps(event.target.value)} type="number" min="1" max="200" step="1" inputMode="numeric" className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60" /></label><label className="block text-[10px] font-bold tracking-wide text-zinc-500">RIR<input aria-label={`${kind} set ${setNumber} RIR`} value={rir} onChange={(event) => setRir(event.target.value)} type="number" min="0" max="10" step="0.5" inputMode="decimal" className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60" /></label></div>{error ? <p role="alert" className="mt-2 text-xs text-red-300">{error}</p> : null}<Button loading={saving} onClick={submit} className="mt-3 w-full">Save {kind === "warmup" ? "warm-up" : "working"} set</Button></div>;
+}
+
+function RebuiltWorkoutExerciseCard({
+  exercise,
+  logs,
+  previous,
+  saving,
+  onSaveSet,
+  onSelectAlternative,
+}: {
+  exercise: TrainingSessionExercise;
+  logs: TrainingSetLog[];
+  previous: PreviousWorkingSet[];
+  saving: boolean;
+  onSaveSet: (sessionExerciseId: string, draft: TrainingSetDraft) => Promise<SaveResult>;
+  onSelectAlternative?: (sessionExerciseId: string, alternative: TrainingAlternative) => Promise<SaveResult>;
+}) {
+  const { warmups, working } = partitionTrainingSets(logs);
+  const complete = isWorkingPrescriptionComplete(logs, exercise.targetSets);
+  const selectedAlternative = exercise.alternatives.find((alternative) => alternative.exercise.id === exercise.exerciseId);
+  const hasLoggedSets = logs.length > 0;
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+
+  async function selectAlternative(id: string) {
+    const alternative = exercise.alternatives.find((item) => item.id === id);
+    if (!alternative || !onSelectAlternative || alternative.exercise.id === exercise.exerciseId) return;
+    setSelectionError(null);
+    const result = await onSelectAlternative(exercise.id, alternative);
+    if (!result.success) setSelectionError(result.message || "Could not change this exercise.");
+  }
+
+  return <Card className="p-4 sm:p-5"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] font-bold tracking-[0.15em] text-zinc-500">EXERCISE {exercise.orderIndex}</p><h2 className="mt-1 truncate text-lg font-semibold tracking-tight text-white">{exercise.exerciseNameSnapshot}</h2><p className="mt-1 text-sm text-zinc-400">{exercise.targetSets} × {exercise.repMin}–{exercise.repMax} reps · RIR {exercise.rirTarget} · {restText(exercise.restSeconds)}</p></div><Badge className={complete ? "" : "border-white/10 bg-white/[0.05] text-zinc-400"}>{working.length}/{exercise.targetSets} WORKING</Badge></div>
+    {exercise.alternatives.length > 1 ? <div className="mt-4"><label className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">ACTUAL EXERCISE PERFORMED<select aria-label={`Actual exercise for ${exercise.exerciseNameSnapshot}`} disabled={hasLoggedSets || !onSelectAlternative} value={selectedAlternative?.id || ""} onChange={(event) => selectAlternative(event.target.value)} className="mt-1 h-11 w-full rounded-xl border border-white/10 bg-black/20 px-3 text-sm text-white outline-none focus:border-lime-300/60 disabled:cursor-not-allowed disabled:opacity-60">{exercise.alternatives.map((alternative) => <option value={alternative.id} key={alternative.id}>{alternative.exercise.displayName}{alternative.isDefault ? " · default" : ""}</option>)}</select></label><p className="mt-1.5 text-xs leading-5 text-zinc-500">{hasLoggedSets ? "Exercise selection is locked after the first set so performance history remains exercise-specific." : "Choose the variation you will actually perform before logging sets."}</p>{selectionError ? <p role="alert" className="mt-1 text-xs text-red-300">{selectionError}</p> : null}</div> : null}
+    <div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-xl border border-white/[0.07] bg-black/15 p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">WARM-UPS</p>{warmups.length ? <div className="mt-2 space-y-1.5">{warmups.map((set) => <p key={set.id || `warmup-${set.set_number}`} className="text-sm text-zinc-300">{formatTrainingSet(set, exercise.loggingUnit)}</p>)}</div> : <p className="mt-2 text-sm text-zinc-500">Optional; excluded from PRs and progression.</p>}</div><div className="rounded-xl border border-lime-300/10 bg-lime-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-lime-200">WORKING SETS</p>{working.length ? <div className="mt-2 space-y-1.5">{working.map((set) => <p key={set.id || `working-${set.set_number}`} className="text-sm text-zinc-200">{formatTrainingSet(set, exercise.loggingUnit)}</p>)}</div> : <p className="mt-2 text-sm text-zinc-500">These sets drive exercise history and progression.</p>}</div></div>
+    {previous.length ? <div className="mt-4 rounded-xl border border-sky-300/15 bg-sky-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-sky-100">PREVIOUS · {exercise.exerciseNameSnapshot.toUpperCase()}</p><p className="mt-2 text-sm text-zinc-300">{previous.map((set) => formatTrainingSet(set, exercise.loggingUnit)).join(" · ")}</p></div> : <p className="mt-4 text-sm text-zinc-500">No previous working performance for this exact exercise yet.</p>}
+    {!complete ? <div className="mt-4 grid gap-3 lg:grid-cols-2"><TrainingSetForm exercise={exercise} kind="warmup" setNumber={warmups.length + 1} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /><TrainingSetForm exercise={exercise} kind="working" setNumber={working.length + 1} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /></div> : <p className="mt-4 rounded-xl border border-lime-300/15 bg-lime-300/[0.07] px-3 py-2 text-sm font-medium text-lime-100">Working prescription complete.</p>}</Card>;
+}
+
+export function RebuiltWorkoutEngine({
+  title,
+  exercises,
+  initialLogs,
+  previousWorkingSets,
+  onSaveSet,
+  onSelectAlternative,
+  onCompleteSession,
+  onSetSaved,
+  onAlternativeSelected,
+  onSessionCompleted,
+}: {
+  title: string;
+  exercises: TrainingSessionExercise[];
+  initialLogs: TrainingSetLog[];
+  previousWorkingSets: Record<string, PreviousWorkingSet[]>;
+  onSaveSet: (sessionExerciseId: string, draft: TrainingSetDraft) => Promise<SaveResult & { saved?: TrainingSetLog }>;
+  onSelectAlternative?: (sessionExerciseId: string, alternative: TrainingAlternative) => Promise<SaveResult>;
+  onCompleteSession?: () => Promise<SaveResult>;
+  onSetSaved?: (set: TrainingSetLog) => void;
+  onAlternativeSelected?: (sessionExerciseId: string, alternative: TrainingAlternative) => void;
+  onSessionCompleted?: () => void;
+}) {
+  const [sessionExercises, setSessionExercises] = useState(exercises);
+  const [logs, setLogs] = useState(initialLogs);
+  const [savingExerciseId, setSavingExerciseId] = useState<string | null>(null);
+  const [timer, setTimer] = useState<{ label: string; seconds: number } | null>(null);
+  const [completing, setCompleting] = useState(false);
+  const [completionError, setCompletionError] = useState<string | null>(null);
+  const [completedSession, setCompletedSession] = useState(false);
+  const completed = useMemo(() => sessionExercises.filter((exercise) => isWorkingPrescriptionComplete(logs.filter((log) => log.sessionExerciseId === exercise.id), exercise.targetSets)).length, [sessionExercises, logs]);
+
+  async function saveSet(sessionExerciseId: string, draft: TrainingSetDraft): Promise<SaveResult> {
+    setSavingExerciseId(sessionExerciseId);
+    const result = await onSaveSet(sessionExerciseId, draft);
+    setSavingExerciseId(null);
+    if (result.success && result.saved) {
+      setLogs((current) => [...current.filter((log) => !(log.sessionExerciseId === sessionExerciseId && log.set_kind === result.saved?.set_kind && log.set_number === result.saved?.set_number)), result.saved!]);
+      onSetSaved?.(result.saved);
+      const exercise = sessionExercises.find((item) => item.id === sessionExerciseId);
+      if (exercise && draft.set_kind === "working") setTimer({ label: exercise.exerciseNameSnapshot, seconds: exercise.restSeconds });
+    }
+    return result;
+  }
+
+  async function selectAlternative(sessionExerciseId: string, alternative: TrainingAlternative): Promise<SaveResult> {
+    if (!onSelectAlternative) return { success: false, message: "Exercise selection is unavailable." };
+    const result = await onSelectAlternative(sessionExerciseId, alternative);
+    if (result.success) {
+      setSessionExercises((current) => current.map((exercise) => exercise.id === sessionExerciseId ? applyTrainingAlternative(exercise, alternative) : exercise));
+      onAlternativeSelected?.(sessionExerciseId, alternative);
+    }
+    return result;
+  }
+
+  async function completeSession() {
+    if (!onCompleteSession) return;
+    setCompletionError(null);
+    setCompleting(true);
+    const result = await onCompleteSession();
+    setCompleting(false);
+    if (result.success) {
+      setCompletedSession(true);
+      setTimer(null);
+      onSessionCompleted?.();
+    } else {
+      setCompletionError(result.message || "Workout completion could not be saved.");
+    }
+  }
+
+  return <div className="mx-auto max-w-3xl space-y-5 pb-10"><Card className="sticky top-3 z-20 border-white/[0.12] bg-[#11151b]/95 p-4 backdrop-blur"><p className="text-[10px] font-bold tracking-[0.17em] text-lime-300">WORKOUT IN PROGRESS</p><h1 className="mt-1 text-2xl font-semibold tracking-tight">{title}</h1><div className="mt-4"><ProgressBar value={sessionExercises.length ? (completed / sessionExercises.length) * 100 : 0} label={`${completed} / ${sessionExercises.length} exercises complete`} /></div></Card>{completedSession ? <Card className="border-lime-300/20 bg-lime-300/[0.06]"><p className="text-sm font-semibold text-lime-100">Workout complete</p><p className="mt-1 text-sm text-zinc-400">The completed session is recorded for rebuilt history and analytics.</p></Card> : null}{sessionExercises.map((exercise) => <RebuiltWorkoutExerciseCard key={exercise.id} exercise={exercise} logs={logs.filter((log) => log.sessionExerciseId === exercise.id)} previous={previousWorkingSets[exercise.exerciseId] || []} saving={savingExerciseId === exercise.id} onSaveSet={saveSet} onSelectAlternative={selectAlternative} />)}{onCompleteSession && !completedSession ? <Card className="text-center"><p className="text-xs font-bold tracking-[0.15em] text-zinc-500">WORKOUT STATUS</p>{completed === sessionExercises.length && sessionExercises.length ? <Button loading={completing} onClick={completeSession} className="mt-3 w-full sm:w-auto">Finish workout</Button> : <p className="mt-2 text-sm text-zinc-500">Complete each prescribed working set before finishing.</p>}{completionError ? <p role="alert" className="mt-2 text-sm text-red-300">{completionError}</p> : null}</Card> : null}{timer ? <RestTimer timer={timer} onClear={() => setTimer(null)} /> : null}</div>;
+}

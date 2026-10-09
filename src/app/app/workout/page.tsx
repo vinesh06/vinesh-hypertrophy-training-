@@ -1,6 +1,7 @@
 import { EmptyState } from "@/components/ui/states";
 import { PageHeader } from "@/components/ui/page-header";
 import { WorkoutEngine } from "@/components/workout/workout-engine";
+import { RebuiltWorkoutExperience } from "@/components/workout/rebuilt-workout-live-local";
 import {
   MissedWorkoutPicker,
   type MissedWorkoutOption,
@@ -12,7 +13,7 @@ import type {
   WorkoutSession,
 } from "@/components/workout/types";
 import { createClient } from "@/lib/supabase/server";
-import { localDayOfWeek } from "@/lib/training-calendar";
+import { localDateKey, localDayOfWeek, localWeekdayLabel } from "@/lib/training-calendar";
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 
 type WorkoutDay = {
@@ -63,6 +64,11 @@ export default async function WorkoutPage({
 }: {
   searchParams: Promise<{ reschedule?: string | string[] }>;
 }) {
+  const now = new Date();
+  const timeZone = await userTrainingTimeZone();
+  if (process.env.ENABLE_REBUILT_TRAINING === "true") {
+    return <RebuiltWorkoutExperience scheduledDate={localDateKey(timeZone, now)} scheduledWeekday={localDayOfWeek(timeZone, now)} scheduledWeekdayLabel={localWeekdayLabel(timeZone, now)} />;
+  }
   const supabase = await createClient();
   const { data: programData, error: programError } = await supabase
     .from("programs")
@@ -94,8 +100,6 @@ export default async function WorkoutPage({
         />
       </div>
     );
-  const now = new Date();
-  const timeZone = await userTrainingTimeZone();
   const week = currentWeek(program.created_at, program.duration_weeks);
   const today = program.workout_days.find(
     (item) => item.day_of_week === localDayOfWeek(timeZone, now),

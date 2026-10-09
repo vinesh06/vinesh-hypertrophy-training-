@@ -1,0 +1,74 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { EmptyState, LoadingState } from "@/components/ui/states";
+import { createClient } from "@/lib/supabase/client";
+import { resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
+import { completeRebuiltSession, loadActiveRebuiltProgram, loadRebuiltPreviousPerformance, loadRebuiltSession, saveRebuiltSet, selectRebuiltSessionAlternative, startOrResumeRebuiltSession } from "@/lib/training-rebuild-data";
+import type { RebuiltTrainingSession, RebuiltTrainingSlot, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog } from "@/lib/training-rebuild-types";
+import { RebuiltWorkoutEngine } from "./rebuilt-workout-engine";
+
+type LoadedSession = { session: RebuiltTrainingSession; exercises: TrainingSessionExercise[]; logs: TrainingSetLog[] };
+
+export function RebuiltWorkoutExperience({
+  scheduledDate,
+  scheduledWeekday,
+  scheduledWeekdayLabel,
+}: {
+  scheduledDate: string;
+  scheduledWeekday: number;
+  scheduledWeekdayLabel: string;
+}) {
+  const [selectedSlot, setSelectedSlot] = useState<RebuiltTrainingSlot | null>(null);
+  const [loaded, setLoaded] = useState<LoadedSession | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [previous, setPrevious] = useState<Record<string, TrainingSetLog[]>>({});
+
+  const loadProgram = useCallback(async () => {
+    setError(null);
+    const client = createClient();
+    let result = await loadActiveRebuiltProgram(client);
+    if (result.error?.message === "No active rebuilt programme is installed.") {
+      const seeded = await client.rpc("create_initial_mens_physique_program");
+      if (seeded.error) { setError("Your rebuilt programme could not be initialized. Please try again before starting a workout."); return; }
+      result = await loadActiveRebuiltProgram(client);
+    }
+    if (result.error) { setError(result.error.message); return; }
+    setSelectedSlot(resolveScheduledTrainingSlot(result.data.slots, scheduledWeekday));
+  }, [scheduledWeekday]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function bootstrap() {
+      await loadProgram();
+      if (!cancelled) setLoading(false);
+    }
+    void bootstrap();
+    return () => { cancelled = true; };
+  }, [loadProgram]);
+
+  async function start() {
+    if (!selectedSlot) return;
+    setStarting(true); setError(null);
+    const client = createClient();
+    const started = await startOrResumeRebuiltSession(client, selectedSlot.id, scheduledDate);
+    if (started.error) { setError(started.error.message); setStarting(false); return; }
+    const session = await loadRebuiltSession(client, started.data.id);
+    setStarting(false);
+    if (session.error) { setError(session.error.message); return; }
+    const previousResults = await Promise.all(session.data.exercises.map(async (exercise) => ({ exerciseId: exercise.exerciseId, result: await loadRebuiltPreviousPerformance(client, exercise.exerciseId) })));
+    setPrevious(Object.fromEntries(previousResults.flatMap(({ exerciseId, result }) => result.data ? [[exerciseId, result.data.sets.map((set) => ({ ...set, sessionExerciseId: "previous", set_kind: "working" as const }))]] : [])));
+    setLoaded(session.data);
+  }
+
+  if (loading) return <LoadingState label="Loading rebuilt training…" />;
+  if (error && !loaded) return <EmptyState title="Rebuilt training unavailable" description={error} />;
+  if (!loaded && !selectedSlot) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">{scheduledWeekdayLabel.toUpperCase()}</p><h1 className="mt-1 text-2xl font-semibold">Rest day</h1><p className="mt-2 text-sm text-zinc-400">Your rebuilt programme has no scheduled training slot today. Training resumes on its next planned day.</p></Card></div>;
+  if (!loaded) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">{scheduledWeekdayLabel.toUpperCase()} · PLANNED TRAINING</p><h1 className="mt-1 text-2xl font-semibold">{selectedSlot?.name}</h1><p className="mt-2 text-sm text-zinc-400">Exercise alternatives are selected inside this workout; they do not change today’s training slot.</p><Button className="mt-4 w-full" loading={starting} onClick={start} disabled={!selectedSlot}>Start or resume {selectedSlot?.name || "session"}</Button>{error ? <p role="alert" className="mt-3 text-sm text-red-300">{error}</p> : null}</Card></div>;
+
+  return <div className="space-y-5"><RebuiltWorkoutEngine key={loaded.session.id} title={selectedSlot?.name || "Training"} exercises={loaded.exercises} initialLogs={loaded.logs} previousWorkingSets={previous} onSaveSet={async (exerciseId, draft: TrainingSetDraft) => { const result = await saveRebuiltSet(createClient(), exerciseId, draft); return result.error ? { success: false, message: result.error.message } : { success: true, saved: result.data }; }} onSelectAlternative={async (exerciseId, alternative) => { const client = createClient(); const result = await selectRebuiltSessionAlternative(client, exerciseId, alternative.id); if (result.error) return { success: false, message: result.error.message }; const previousPerformance = await loadRebuiltPreviousPerformance(client, alternative.exercise.id); const previousSets = previousPerformance.data?.sets; if (!previousPerformance.error && previousSets) setPrevious((current) => ({ ...current, [alternative.exercise.id]: previousSets.map((set) => ({ ...set, sessionExerciseId: "previous", set_kind: "working" as const })) })); return { success: true }; }} onCompleteSession={async () => { const result = await completeRebuiltSession(createClient(), loaded.session.id); return result.error ? { success: false, message: result.error.message } : { success: true }; }} /></div>;
+}

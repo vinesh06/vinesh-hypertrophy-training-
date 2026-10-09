@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "validate:training-foundation": "node scripts/validate-training-foundation.mjs",
+    "test:training-rebuild": "node --test scripts/training-rebuild.test.mjs",
+    "validate:training-foundation:postgres": "bash scripts/validate-training-foundation-postgres.sh",
+    "validate:training-rebuild:local": "node scripts/validate-local-rebuild-integration.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
