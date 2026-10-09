@@ -21,14 +21,16 @@ docker run --detach --rm --name "$container_name" \
   "$image" >/dev/null
 
 for _ in $(seq 1 60); do
-  if docker exec "$container_name" pg_isready -U postgres -d validation >/dev/null 2>&1; then
+  # pg_isready only proves that Postgres accepts connections; it can return
+  # success before the image entrypoint has created POSTGRES_DB.
+  if docker exec "$container_name" psql -v ON_ERROR_STOP=1 -U postgres -d validation -tAc 'select 1' >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
 
-if ! docker exec "$container_name" pg_isready -U postgres -d validation >/dev/null 2>&1; then
-  echo "Disposable PostgreSQL container did not become ready." >&2
+if ! docker exec "$container_name" psql -v ON_ERROR_STOP=1 -U postgres -d validation -tAc 'select 1' >/dev/null 2>&1; then
+  echo "Disposable PostgreSQL container did not become ready with the validation database." >&2
   exit 1
 fi
 

@@ -1,22 +1,57 @@
-# VINESH HYPERTROPHY
+# Vinesh Hypertrophy Training
 
-A mobile-first hypertrophy training system for following a structured 12-week program, logging working sets quickly, tracking RIR and progressive overload, and reviewing training history, bodyweight, volume, records, and estimated strength trends.
+Vinesh Hypertrophy Training is a mobile-first personal training log for a long-term Men's Physique hypertrophy project. It prioritises quick in-gym logging of load, reps, RIR, rest, and prior performance while preserving a useful record of workouts, bodyweight, measurements, and training progress.
 
-## Stack
+## Current product state
 
-- Next.js 16, React 19, TypeScript, Tailwind CSS
-- Supabase Auth, PostgreSQL, Row Level Security, and RPCs
-- Groq-backed Training Analyst, called only from a server-side route
+- Email/password authentication, protected `/app/*` routes, and user-scoped Supabase data are live.
+- The legacy programme, workout logging, History, Progress, bodyweight, measurements, muscle tracking, and Training Analyst remain the active production experience.
+- `0010_training_rebuild_foundation.sql` added a separate, non-destructive rebuilt training foundation. It preserves legacy records; it does not migrate, copy, or delete them.
+- Rebuilt Workout, History, History detail, and Progress behaviour are deliberately gated. They activate only when both server-side variables are exactly `"true"`:
 
-## Features
+  ```env
+  ENABLE_REBUILT_TRAINING=true
+  ENABLE_REBUILT_TRAINING_ROLLOUT=true
+  ```
 
-- Email/password authentication with protected application routes and persisted SSR sessions.
-- An idempotent 12-week Vinesh Hypertrophy program installer with rest days, supersets, intensity techniques, and exercise-specific progression increments.
-- Start/resume workout sessions, duplicate-safe set logging, editing, previous-performance comparison, rest timers, and completion summaries.
-- Workout history, exercise history, bodyweight tracking, estimated 1RM trends, external-load volume, and personal records.
-- Data-backed progression and consistency insights. The optional Training Analyst receives only authenticated, user-scoped aggregates; it never has direct database access.
+  If the rollout variable is unset, empty, or any value other than `true`, legacy behaviour remains active even if the original flag is `true`.
+- The latest known deployed commit is `21a7fb6`; its Vercel deployment was reported Ready. Production environment-variable values have not been independently verified. A Ready deployment does not prove every live page works.
+
+## Intended rebuilt programme
+
+The intended rebuilt split has four training days:
+
+| Day | Session |
+| --- | --- |
+| Monday | Upper A |
+| Tuesday | Lower A + Abs |
+| Wednesday | Rest |
+| Thursday | Upper B |
+| Friday | Rest |
+| Saturday | Lower B + Arms + Forearms |
+| Sunday | Rest |
+
+The current live application has been reported to show five training days. Source inspection explains why that report is plausible: while the rollout gate is off, `/app/workout` reads the legacy `programs`/`workout_days` path, whose bootstrap seed contains Monday Upper A, Tuesday Lower A, Thursday Push, Friday Pull, and Saturday Lower B. The rebuilt four-day seed exists in `0010`, but it is selected only after both rollout flags are enabled. The remaining production investigation is to verify the authenticated user's persisted legacy programme and the runtime feature-flag values without changing either; this repository does not claim the production UI already renders the intended four-day split.
+
+## Stack and architecture
+
+- Next.js 16 App Router, React 19, TypeScript, and Tailwind CSS.
+- Supabase Auth, PostgreSQL, SSR clients, Row Level Security (RLS), and authenticated RPCs.
+- Groq Training Analyst through a server-only API route; it receives bounded, user-scoped context rather than direct database access.
+
+The legacy system stores programme exercises directly against workout days. The rebuilt foundation separates canonical exercises, programme slots, permitted alternatives, actual session exercises, and warm-up versus working-set logs. History and PRs in the rebuilt system belong to the exercise actually performed, while the prescribed slot remains available as context.
+
+`0010_training_rebuild_foundation.sql` creates these rebuilt tables:
+
+- `exercise_library` and `exercise_library_muscles`
+- `training_programs`, `training_program_slots`, and `training_slot_exercises`
+- `training_sessions`, `training_session_exercises`, and `training_set_logs`
+
+RLS protects user-owned programme/session data. The catalogue is readable by authenticated users. Rebuilt RPCs validate ownership and are callable by `authenticated`, not `anon`; internal trigger functions are not directly granted to application roles.
 
 ## Local setup
+
+Prerequisites: Node.js/npm, a Supabase project for ordinary app use, and Docker Desktop only for the disposable PostgreSQL validation harness.
 
 ```bash
 npm install
@@ -24,38 +59,49 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Set these variables in `.env.local`:
+Set only the values required by your local environment in `.env.local`:
 
 ```env
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
 GROQ_API_KEY=
 GROQ_MODEL=openai/gpt-oss-20b
+ENABLE_REBUILT_TRAINING=false
+ENABLE_REBUILT_TRAINING_ROLLOUT=false
 ```
 
-`GROQ_API_KEY` is optional. When absent, the Training Analyst accurately reports that it is not configured. Never expose it through a `NEXT_PUBLIC_*` variable.
+`GROQ_API_KEY` is optional and server-only. Never commit `.env.local`, a service-role key, access token, or any secret. Public Supabase URL and publishable-key variables are intentionally browser-visible; authorization remains enforced by Supabase RLS.
 
-## Supabase setup
+## Database migrations
 
-1. Create a Supabase project and add its URL and publishable key to `.env.local`.
-2. In **Authentication → Providers → Email**, enable Email/password signup and password login. For this development V1 flow, disable **Confirm Email** so signup receives an immediate session.
-3. Apply the SQL migrations in lexical order from [`supabase/migrations`](supabase/migrations):
-   - `0001_hypertrophy_foundation.sql`
-   - `0002_session_program_ownership.sql`
-   - `0003_workout_engine.sql`
-   - `0004_history_progress_analytics.sql`
-4. Sign up or sign in. The authenticated bootstrap RPC installs the program exactly once for each user.
+Migrations live in [`supabase/migrations`](supabase/migrations) and must be applied in filename order to a compatible environment. The production project has migrations `0001` through `0010` applied; do not rerun an already-applied migration blindly.
 
-All private user data is protected by Row Level Security. Do not use a service-role key in this app or place one in a browser-visible environment variable.
+- `0001`–`0004`: legacy foundation, ownership hardening, workout RPCs, and history/progress analytics.
+- `0005`–`0009`: programme refinements, muscle tracking, measurements, and athlete profile fields.
+- `0010_training_rebuild_foundation.sql`: the forward-only rebuilt training foundation described above.
 
-## Verification
+See [supabase/README.md](supabase/README.md) for migration and security details.
+
+## Validation
 
 ```bash
+npm run validate:training-foundation
+npm run test:training-rebuild
+npm run validate:training-foundation:postgres
 npm run lint
-npm run build -- --webpack
+npm run build
 git diff --check
 ```
 
-## Deployment
+`validate:training-foundation:postgres` starts a uniquely named disposable PostgreSQL container and removes that container through its cleanup trap. It does not connect to production.
 
-Deploy to a standard Next.js host such as Vercel. Configure the same environment variables in the host’s server environment. `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are designed for browser use; `GROQ_API_KEY` must remain server-only. Ensure the deployed origin is configured in Supabase Auth if the project’s redirect settings require it.
+## Deployment and rollout
+
+The production branch is `main`. Deploy through the repository's normal Vercel Git integration; do not put secrets in source control or client-visible variables.
+
+1. Deploy with `ENABLE_REBUILT_TRAINING_ROLLOUT` unset or `false` to preserve legacy routes.
+2. Verify legacy Workout, History, Progress, Profile, and authentication after deployment.
+3. Only after an authenticated smoke test and explicit approval, set both server-only rebuilt-training flags to exactly `true` and deploy/redeploy according to the host's environment-variable semantics.
+4. Validate rebuilt session start/resume, alternatives, warm-up and working-set persistence, completion, history, PRs, and muscle-volume analytics.
+
+No deployment or feature enablement should be inferred from a successful build alone.
