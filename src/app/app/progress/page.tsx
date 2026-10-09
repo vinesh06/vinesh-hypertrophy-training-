@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { addDaysToDateKey, localDateKey, localWeekStart } from "@/lib/training-calendar";
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 import { createClient } from "@/lib/supabase/server";
+import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
 
 type Record = { exercise_name: string; max_weight: number; max_reps: number; estimated_1rm: number };
 type ProgramDay = { day_of_week: number; name: string; workout_exercises: { is_active: boolean }[] };
@@ -27,7 +28,7 @@ function countScheduledDays(start: string, end: string, workoutDays: Set<number>
 
 export default async function ProgressPage() {
   const supabase = await createClient();
-  const rebuiltEnabled = process.env.ENABLE_REBUILT_TRAINING === "true";
+  const rebuiltEnabled = isRebuiltTrainingRolloutEnabled();
   const timeZone = await userTrainingTimeZone();
   const now = new Date(); const today = localDateKey(timeZone, now);
   const { data: programData } = await supabase.from("programs").select("created_at, workout_days(day_of_week, name, workout_exercises(is_active))").order("created_at", { ascending: false }).limit(1).maybeSingle();

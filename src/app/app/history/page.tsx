@@ -5,6 +5,7 @@ import { EmptyState } from "@/components/ui/states";
 import { PageHeader } from "@/components/ui/page-header";
 import { WorkoutHistoryCard } from "@/components/history/workout-history-card";
 import { createClient } from "@/lib/supabase/server";
+import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
 
 type LegacySession = Parameters<typeof WorkoutHistoryCard>[0]["session"];
 type RebuiltSet = { id: string; set_kind: "warmup" | "working" };
@@ -25,7 +26,7 @@ function RebuiltHistoryCard({ session }: { session: RebuiltSession }) {
 
 export default async function HistoryPage() {
   const supabase = await createClient();
-  const rebuiltEnabled = process.env.ENABLE_REBUILT_TRAINING === "true";
+  const rebuiltEnabled = isRebuiltTrainingRolloutEnabled();
   const [legacyResult, rebuiltResult] = await Promise.all([
     supabase.from("workout_sessions").select("id, week_number, started_at, completed_at, workout_days(name), set_logs(id, workout_exercises(id))").not("completed_at", "is", null).order("completed_at", { ascending: false }).limit(50),
     rebuiltEnabled ? supabase.from("training_sessions").select("id, scheduled_for, started_at, completed_at, training_program_slots(name), training_session_exercises(id, exercise_name_snapshot, training_set_logs(id, set_kind))").not("completed_at", "is", null).order("completed_at", { ascending: false }).limit(50) : Promise.resolve({ data: [], error: null }),

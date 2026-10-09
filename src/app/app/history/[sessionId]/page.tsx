@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { createClient } from "@/lib/supabase/server";
+import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
 
 type Set = { id: string; set_number: number; weight: number; reps: number; rir_actual: number | null; workout_exercises: { intensity_technique: string | null; intensity_note: string | null; exercises: { id: string; name: string } | null } | null };
 type RebuiltSet = { id: string; set_kind: "warmup" | "working"; set_number: number; load_kg: number | null; assistance_kg: number | null; reps: number; rir_actual: number | null };
@@ -26,7 +27,7 @@ export default async function SessionDetailPage({ params }: PageProps<"/app/hist
   const { sessionId } = await params; const supabase = await createClient();
   const { data } = await supabase.from("workout_sessions").select("id, week_number, started_at, completed_at, workout_days(name), set_logs(id, set_number, weight, reps, rir_actual, workout_exercises(intensity_technique, intensity_note, exercises(id, name)))").eq("id", sessionId).not("completed_at", "is", null).maybeSingle();
   if (!data) {
-    if (process.env.ENABLE_REBUILT_TRAINING !== "true") notFound();
+    if (!isRebuiltTrainingRolloutEnabled()) notFound();
     const { data: rebuiltData } = await supabase.from("training_sessions").select("started_at, completed_at, training_program_slots(name), training_session_exercises(id, exercise_name_snapshot, training_set_logs(id, set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))").eq("id", sessionId).not("completed_at", "is", null).maybeSingle();
     if (!rebuiltData) notFound();
     return <RebuiltSessionDetail session={rebuiltData as unknown as RebuiltSession} />;

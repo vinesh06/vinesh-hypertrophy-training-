@@ -15,6 +15,7 @@ import type {
 import { createClient } from "@/lib/supabase/server";
 import { localDateKey, localDayOfWeek, localWeekdayLabel } from "@/lib/training-calendar";
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
+import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
 
 type WorkoutDay = {
   id: string;
@@ -66,7 +67,7 @@ export default async function WorkoutPage({
 }) {
   const now = new Date();
   const timeZone = await userTrainingTimeZone();
-  if (process.env.ENABLE_REBUILT_TRAINING === "true") {
+  if (isRebuiltTrainingRolloutEnabled()) {
     return <RebuiltWorkoutExperience scheduledDate={localDateKey(timeZone, now)} scheduledWeekday={localDayOfWeek(timeZone, now)} scheduledWeekdayLabel={localWeekdayLabel(timeZone, now)} />;
   }
   const supabase = await createClient();
