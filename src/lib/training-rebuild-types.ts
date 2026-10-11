@@ -8,6 +8,13 @@ export type TrainingAlternative = {
   id: string;
   roleKey: string;
   isDefault: boolean;
+  orderIndex: number;
+  targetSets: number;
+  repMin: number;
+  repMax: number;
+  rirTarget: number;
+  restSeconds: number;
+  progressionIncrementKg: number | null;
   exercise: {
     id: string;
     displayName: string;

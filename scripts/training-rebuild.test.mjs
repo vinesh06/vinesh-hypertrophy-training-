@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   applyTrainingAlternative,
+  buildRebuiltTrainingWeek,
   formatTrainingSet,
   isWorkingPrescriptionComplete,
   partitionTrainingSets,
@@ -9,6 +10,7 @@ import {
   resolveScheduledTrainingSlot,
   validateTrainingSetDraft,
 } from "../src/lib/training-rebuild-logic.mjs";
+import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
 
 const workingExternal = { set_kind: "working", set_number: 1, load_kg: 60, assistance_kg: null, reps: 10, rir_actual: 2 };
 
@@ -61,6 +63,35 @@ test("the rebuilt schedule resolves only its persisted weekday slot", () => {
   assert.equal(resolveScheduledTrainingSlot(slots, 0), null);
   assert.equal(resolveScheduledTrainingSlot(slots, 3), null);
   assert.equal(resolveScheduledTrainingSlot(slots, 5), null);
+});
+
+test("the full rebuilt week renders persisted slots and honest rest days", () => {
+  const slots = [
+    { id: "upper-a", weekday: 1, name: "Upper A" },
+    { id: "lower-a", weekday: 2, name: "Lower A + Abs" },
+    { id: "upper-b", weekday: 4, name: "Upper B" },
+    { id: "lower-b", weekday: 6, name: "Lower B + Arms + Forearms" },
+  ];
+  assert.deepEqual(
+    buildRebuiltTrainingWeek(slots).map(({ label, slot }) => [label, slot?.name || "Rest"]),
+    [
+      ["Monday", "Upper A"],
+      ["Tuesday", "Lower A + Abs"],
+      ["Wednesday", "Rest"],
+      ["Thursday", "Upper B"],
+      ["Friday", "Rest"],
+      ["Saturday", "Lower B + Arms + Forearms"],
+      ["Sunday", "Rest"],
+    ],
+  );
+});
+
+test("legacy routes remain selected unless both rollout approvals are true", () => {
+  assert.equal(hasExplicitRebuiltTrainingRollout(undefined, undefined), false);
+  assert.equal(hasExplicitRebuiltTrainingRollout("true", undefined), false);
+  assert.equal(hasExplicitRebuiltTrainingRollout("true", "false"), false);
+  assert.equal(hasExplicitRebuiltTrainingRollout("false", "true"), false);
+  assert.equal(hasExplicitRebuiltTrainingRollout("true", "true"), true);
 });
 
 test("an actual alternative preserves the prescribed session role", () => {

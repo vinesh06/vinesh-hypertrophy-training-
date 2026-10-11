@@ -22,6 +22,9 @@ import {
   localWeekStart,
 } from "@/lib/training-calendar";
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
+import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
+import { loadActiveRebuiltProgram } from "@/lib/training-rebuild-data";
+import { buildRebuiltTrainingWeek, resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
 type WorkoutDay = {
   id: string;
   day_of_week: number;
@@ -43,6 +46,17 @@ type MuscleSession = {
   direct_sets: number;
   logged_volume: number;
 };
+type RebuiltSession = {
+  training_slot_id: string;
+  scheduled_for: string;
+  completed_at: string | null;
+};
+type RebuiltVolume = {
+  muscle_name: string;
+  contribution: "primary" | "secondary";
+  credited_sets: number;
+  external_load_volume: number;
+};
 function weekNumber(createdAt: string, duration: number) {
   const elapsed = Math.floor(
     (Date.now() - new Date(createdAt).getTime()) / 604800000,
@@ -54,6 +68,11 @@ function calendarPosition(dayOfWeek: number) {
 }
 export default async function AppHomePage() {
   const supabase = await createClient();
+  const rebuiltEnabled = isRebuiltTrainingRolloutEnabled();
+  const rebuiltProgramResult = rebuiltEnabled
+    ? await loadActiveRebuiltProgram(supabase)
+    : null;
+  const rebuiltProgram = rebuiltProgramResult?.data || null;
   const { data: programData } = await supabase
     .from("programs")
     .select(
@@ -68,6 +87,7 @@ export default async function AppHomePage() {
   const localDay = localDayOfWeek(timeZone, now);
   const weekStart = localWeekStart(timeZone, now);
   const weekEnd = addDaysToDateKey(weekStart, 7);
+  const weekLastDay = addDaysToDateKey(weekStart, 6);
   const sessionLookback = new Date(
     now.getTime() - 14 * 24 * 60 * 60 * 1000,
   ).toISOString();
@@ -78,6 +98,34 @@ export default async function AppHomePage() {
     (day) => day.day_of_week === localDay,
   );
   const isRest = !today || today.name === "REST";
+  const rebuiltTodaySlot = rebuiltProgram
+    ? resolveScheduledTrainingSlot(rebuiltProgram.slots, localDay)
+    : null;
+  const [rebuiltWeeklySessionsResult, rebuiltActiveSessionResult, rebuiltVolumeResult] = rebuiltProgram
+    ? await Promise.all([
+        supabase
+          .from("training_sessions")
+          .select("training_slot_id, scheduled_for, completed_at")
+          .gte("scheduled_for", weekStart)
+          .lte("scheduled_for", weekLastDay),
+        rebuiltTodaySlot
+          ? supabase
+              .from("training_sessions")
+              .select("training_slot_id")
+              .eq("training_slot_id", rebuiltTodaySlot.id)
+              .is("completed_at", null)
+              .maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+        supabase.rpc("training_muscle_volume", {
+          p_from: weekStart,
+          p_to: weekLastDay,
+        }),
+      ])
+    : [
+        { data: [], error: null },
+        { data: null, error: null },
+        { data: [], error: null },
+      ];
   const [
     { data: bodyweight },
     { data: records },
@@ -243,6 +291,77 @@ export default async function AppHomePage() {
       (session) => session.completed_at,
     ),
   );
+  const rebuiltWeek = rebuiltProgram
+    ? buildRebuiltTrainingWeek(rebuiltProgram.slots)
+    : [];
+  const rebuiltWeeklySessions = (rebuiltWeeklySessionsResult.data || []) as RebuiltSession[];
+  const rebuiltWeekWorkouts: WeeklyWorkout[] = rebuiltWeek.map(
+    ({ weekday, label, slot }) => {
+      if (!slot) {
+        return {
+          id: `rebuilt-rest-${weekday}`,
+          dayOfWeek: weekday,
+          name: `${label} — Rest`,
+          status: "rest",
+        };
+      }
+      const scheduledFor = addDaysToDateKey(
+        weekStart,
+        calendarPosition(weekday),
+      );
+      const session = rebuiltWeeklySessions.find(
+        (item) =>
+          item.training_slot_id === slot.id && item.scheduled_for === scheduledFor,
+      );
+      if (session?.completed_at) {
+        return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "completed" };
+      }
+      if (slot.id === rebuiltTodaySlot?.id && rebuiltActiveSessionResult.data) {
+        return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "in-progress" };
+      }
+      return {
+        id: slot.id,
+        dayOfWeek: weekday,
+        name: slot.name,
+        status:
+          calendarPosition(weekday) < calendarPosition(localDay)
+            ? "missed"
+            : "scheduled",
+      };
+    },
+  );
+  const rebuiltDirectSets = Object.values(
+    ((rebuiltVolumeResult.data || []) as RebuiltVolume[])
+      .filter((row) => row.contribution === "primary")
+      .reduce<Record<string, { name: string; directSets: number }>>(
+        (summary, row) => {
+          const current = summary[row.muscle_name] || {
+            name: row.muscle_name,
+            directSets: 0,
+          };
+          current.directSets += Number(row.credited_sets);
+          summary[row.muscle_name] = current;
+          return summary;
+        },
+        {},
+      ),
+  ).sort((left, right) => right.directSets - left.directSets || left.name.localeCompare(right.name));
+  const rebuiltLoggedVolume = ((rebuiltVolumeResult.data || []) as RebuiltVolume[]).reduce(
+    (total, row) => total + Number(row.external_load_volume),
+    0,
+  );
+  const rebuiltOverviewUnavailable = Boolean(
+    rebuiltProgram &&
+      (rebuiltWeeklySessionsResult.error ||
+        rebuiltActiveSessionResult.error ||
+        rebuiltVolumeResult.error),
+  );
+  const rebuiltCompletedWorkouts = rebuiltWeekWorkouts.filter(
+    (workout) => workout.status === "completed",
+  ).length;
+  const rebuiltHasMissedWorkout = rebuiltWeekWorkouts.some(
+    (workout) => workout.status === "missed",
+  );
   const workoutStatus = activeSession
     ? "IN PROGRESS"
     : todayCompleted
@@ -258,7 +377,48 @@ export default async function AppHomePage() {
         title="Train with intent."
         description="Today’s work, clear progress, and your next best action."
       />
-      {!program ? (
+      {rebuiltEnabled ? (
+        !rebuiltProgram ? (
+          <Card>
+            <EmptyState
+              title={rebuiltProgramResult?.error ? "Rebuilt programme unavailable" : "No rebuilt programme yet"}
+              description={rebuiltProgramResult?.error ? "Please try again shortly. Your existing training data has not been changed." : "Open Workout to initialize your four-day programme, then return here for your weekly overview."}
+            />
+            {!rebuiltProgramResult?.error ? <div className="mt-4 flex justify-center"><Link href="/app/workout" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-lime-300 px-4 text-sm font-semibold text-zinc-950 transition-colors hover:bg-lime-200">Open Workout</Link></div> : null}
+          </Card>
+        ) : (
+          <>
+            <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
+              <Card className="relative overflow-hidden border-sky-300/15 bg-gradient-to-br from-sky-300/[0.09] to-white/[0.02]">
+                <div className="absolute right-0 top-0 h-40 w-40 rounded-full bg-sky-300/[0.08] blur-3xl" />
+                <p className="text-xs font-bold tracking-[0.16em] text-sky-200">TODAY · {localWeekdayLabel(timeZone, now).toUpperCase()}</p>
+                <div className="relative mt-3 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <h2 className="text-2xl font-semibold tracking-tight">{rebuiltTodaySlot ? rebuiltTodaySlot.name : "Rest & recover"}</h2>
+                    <p className="mt-2 text-sm text-zinc-400">{rebuiltTodaySlot ? rebuiltTodaySlot.trainingIntent : "No programmed lifting today. Recovery is part of the plan."}</p>
+                    <p className="mt-3 text-xs font-bold tracking-wide text-zinc-500">{rebuiltTodaySlot ? rebuiltActiveSessionResult.data ? "IN PROGRESS" : "SCHEDULED" : "RECOVERY DAY"}</p>
+                  </div>
+                  <div className="flex flex-col items-start gap-3 sm:items-end">
+                    <Badge className={rebuiltTodaySlot ? "border-sky-300/15 bg-sky-300/10 text-sky-100" : "w-fit"}>{rebuiltTodaySlot ? rebuiltActiveSessionResult.data ? "CONTINUE" : "PLANNED" : "RECOVERY DAY"}</Badge>
+                    <Link href="/app/workout" className="inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-lime-300 px-4 text-sm font-semibold text-zinc-950 transition-colors hover:bg-lime-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f] sm:w-auto">{rebuiltTodaySlot ? rebuiltActiveSessionResult.data ? "Continue Workout →" : "Start Workout →" : rebuiltHasMissedWorkout ? "View Workout →" : "Workout options →"}</Link>
+                  </div>
+                </div>
+              </Card>
+              <Card>
+                <p className="text-xs font-bold tracking-[0.14em] text-zinc-500">CURRENT PROGRAM</p>
+                <h2 className="mt-2 text-lg font-semibold tracking-tight">{rebuiltProgram.program.name}</h2>
+                <p className="mt-1 text-sm text-zinc-400">{rebuiltProgram.slots.length} planned sessions each week</p>
+                <Link href="/app/program" className="mt-5 inline-flex text-sm font-semibold text-sky-100 hover:text-sky-50">View full plan →</Link>
+              </Card>
+            </div>
+            {rebuiltOverviewUnavailable ? (
+              <Card><EmptyState title="Weekly overview unavailable" description="We couldn’t load rebuilt session or volume data. Please try again shortly." /></Card>
+            ) : (
+              <WeeklyTrainingOverview workouts={rebuiltWeekWorkouts} plannedWorkouts={rebuiltProgram.slots.length} completedWorkouts={rebuiltCompletedWorkouts} directSets={rebuiltDirectSets} loggedVolume={rebuiltLoggedVolume} />
+            )}
+          </>
+        )
+      ) : !program ? (
         <Card>
           <EmptyState
             title="Your program is ready to install"

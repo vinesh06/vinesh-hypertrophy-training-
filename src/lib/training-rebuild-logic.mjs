@@ -65,6 +65,28 @@ export function resolveScheduledTrainingSlot(slots, weekday) {
 }
 
 /**
+ * Present a training week Monday through Sunday while preserving the schedule
+ * stored on programme slots. A missing persisted weekday is intentionally a
+ * rest day, not a fallback to any other training slot.
+ */
+export function buildRebuiltTrainingWeek(slots) {
+  const displayDays = [
+    { weekday: 1, label: "Monday" },
+    { weekday: 2, label: "Tuesday" },
+    { weekday: 3, label: "Wednesday" },
+    { weekday: 4, label: "Thursday" },
+    { weekday: 5, label: "Friday" },
+    { weekday: 6, label: "Saturday" },
+    { weekday: 0, label: "Sunday" },
+  ];
+  return displayDays.map(({ weekday, label }) => ({
+    weekday,
+    label,
+    slot: resolveScheduledTrainingSlot(slots, weekday),
+  }));
+}
+
+/**
  * Keep the programme role and prescription intact while recording the
  * alternative actually performed for this session. The database trigger is
  * still authoritative; this keeps the optimistic workout UI honest.

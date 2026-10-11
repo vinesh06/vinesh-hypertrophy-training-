@@ -94,6 +94,13 @@ function alternativeFromRow(row: RawRecord): TrainingAlternative {
     id: text(row.id),
     roleKey: text(row.role_key),
     isDefault: Boolean(row.is_default),
+    orderIndex: number(row.order_index),
+    targetSets: number(row.target_sets),
+    repMin: number(row.rep_min),
+    repMax: number(row.rep_max),
+    rirTarget: number(row.rir_target),
+    restSeconds: number(row.rest_seconds),
+    progressionIncrementKg: nullableNumber(row.progression_increment_kg),
     exercise: {
       id: text(row.exercise_id),
       displayName: text(exercise.display_name),
@@ -146,7 +153,7 @@ export async function loadSlotAlternatives(
 ): Promise<RebuiltDataResult<TrainingAlternative[]>> {
   const { data, error } = await client
     .from("training_slot_exercises")
-    .select("id, role_key, is_default, exercise_id, exercise_library(id, display_name, description, logging_unit, equipment)")
+    .select("id, role_key, is_default, exercise_id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, exercise_library(id, display_name, description, logging_unit, equipment)")
     .eq("training_slot_id", trainingSlotId)
     .order("order_index")
     .order("is_default", { ascending: false });
