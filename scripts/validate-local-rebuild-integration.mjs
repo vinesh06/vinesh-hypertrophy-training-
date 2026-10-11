@@ -11,6 +11,11 @@ if (!baseUrl || !publishableKey) {
   throw new Error("LOCAL_SUPABASE_URL and LOCAL_SUPABASE_PUBLISHABLE_KEY are required.");
 }
 
+const localHost = new URL(baseUrl).hostname;
+if (!new Set(["127.0.0.1", "localhost", "::1"]).has(localHost)) {
+  throw new Error("LOCAL_SUPABASE_URL must target a local disposable Supabase instance.");
+}
+
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
@@ -89,13 +94,25 @@ const session = first(await rpc("start_or_resume_training_session", athlete.toke
 const resumed = first(await rpc("start_or_resume_training_session", athlete.token, { p_training_slot_id: upperA.id, p_scheduled_for: scheduledFor }));
 assert(session?.id && resumed?.id === session.id, "Start/resume did not safely return the same active session.");
 
-const sessionExercises = await rows("training_session_exercises", `select=id,training_slot_exercise_id,exercise_id&training_session_id=eq.${session.id}`, athlete.token);
+const sessionExercises = await rows("training_session_exercises", `select=id,training_slot_exercise_id,exercise_id,selection_revision&training_session_id=eq.${session.id}`, athlete.token);
 const sessionPull = sessionExercises.find((item) => pullAlternatives.some((alternative) => alternative.id === item.training_slot_exercise_id));
 assert(sessionPull, "The session did not snapshot a vertical-pull role.");
-await rpc("select_training_session_alternative", athlete.token, { p_training_session_exercise_id: sessionPull.id, p_training_slot_exercise_id: assistedPullUp.id });
+const confirmation = {
+  p_training_session_exercise_id: sessionPull.id,
+  p_selected_training_slot_exercise_id: assistedPullUp.id,
+  p_reason: "Pull-up station unavailable.",
+  p_expected_revision: sessionPull.selection_revision,
+  p_request_id: randomUUID(),
+  p_save_as_preference: true,
+};
+const confirmed = first(await rpc("confirm_training_session_substitution", athlete.token, confirmation));
+assert(confirmed?.selection_revision === sessionPull.selection_revision + 1, "Confirmed substitution did not advance the selection revision.");
+const retried = first(await rpc("confirm_training_session_substitution", athlete.token, confirmation));
+assert(retried?.selection_revision === confirmed.selection_revision, "Identical substitution retry was not stable.");
 
-const selectedPull = (await rows("training_session_exercises", `select=id,exercise_id,exercise_name_snapshot&training_session_id=eq.${session.id}&id=eq.${sessionPull.id}`, athlete.token))[0];
+const selectedPull = (await rows("training_session_exercises", `select=id,exercise_id,exercise_name_snapshot,selection_revision&training_session_id=eq.${session.id}&id=eq.${sessionPull.id}`, athlete.token))[0];
 assert(selectedPull?.exercise_id === assistedPullUp.exercise_id, "Actual exercise selection was not persisted.");
+assert(selectedPull.selection_revision === confirmed.selection_revision, "Selection revision did not persist.");
 
 await rpc("save_training_set_log", athlete.token, { p_training_session_exercise_id: sessionPull.id, p_set_kind: "warmup", p_set_number: 1, p_load_kg: null, p_assistance_kg: 35, p_reps: 8, p_rir_actual: null, p_notes: null });
 for (const setNumber of [1, 2, 3]) {
@@ -122,7 +139,7 @@ assert(Array.isArray(completedSessions) && completedSessions.some((entry) => ent
 
 const otherSessions = await rows("training_sessions", "select=id", otherAthlete.token);
 assert(otherSessions.length === 0, "RLS exposed another athlete's sessions.");
-const forbidden = await request("/rest/v1/rpc/select_training_session_alternative", { method: "POST", token: otherAthlete.token, body: { p_training_session_exercise_id: sessionPull.id, p_training_slot_exercise_id: assistedPullUp.id } });
-assert(!forbidden.ok, "Cross-user alternative selection was not rejected.");
+const forbidden = await request("/rest/v1/rpc/confirm_training_session_substitution", { method: "POST", token: otherAthlete.token, body: { ...confirmation, p_request_id: randomUUID() } });
+assert(!forbidden.ok, "Cross-user substitution confirmation was not rejected.");
 
 console.log("Local Auth/PostgREST training rebuild integration passed.");

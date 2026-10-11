@@ -195,7 +195,7 @@ export async function loadRebuiltSession(
 
   const { data: exerciseRows, error: exerciseError } = await client
     .from("training_session_exercises")
-    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, exercise_library(logging_unit)")
+    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, exercise_library(logging_unit)")
     .eq("training_session_id", sessionId)
     .order("order_index");
   if (exerciseError) return databaseFailure(exerciseError);
@@ -216,6 +216,7 @@ export async function loadRebuiltSession(
       const roleKey = selectedAlternative?.roleKey || "unknown";
       return {
         id: text(row.id),
+        selectionRevision: number(row.selection_revision),
         orderIndex: number(row.order_index),
         roleKey,
         exerciseId: text(row.exercise_id),
@@ -254,19 +255,24 @@ export async function loadRebuiltSession(
   };
 }
 
-export async function selectRebuiltSessionAlternative(
+export async function confirmRebuiltSessionSubstitution(
   client: RebuiltTrainingClient,
   sessionExerciseId: string,
   trainingSlotExerciseId: string,
-): Promise<RebuiltDataResult<{ exerciseId: string; exerciseNameSnapshot: string }>> {
-  const { data, error } = await client.rpc("select_training_session_alternative", {
+  confirmation: { reason: string; expectedRevision: number; requestId: string; saveAsPreference: boolean },
+): Promise<RebuiltDataResult<{ exerciseId: string; exerciseNameSnapshot: string; selectionRevision: number }>> {
+  const { data, error } = await client.rpc("confirm_training_session_substitution", {
     p_training_session_exercise_id: sessionExerciseId,
-    p_training_slot_exercise_id: trainingSlotExerciseId,
+    p_selected_training_slot_exercise_id: trainingSlotExerciseId,
+    p_reason: confirmation.reason,
+    p_expected_revision: confirmation.expectedRevision,
+    p_request_id: confirmation.requestId,
+    p_save_as_preference: confirmation.saveAsPreference,
   });
   if (error) return databaseFailure(error);
   const row = asRecord(Array.isArray(data) ? data[0] : data);
-  if (!row.id) return failure("The exercise alternative could not be selected.");
-  return { data: { exerciseId: text(row.exercise_id), exerciseNameSnapshot: text(row.exercise_name_snapshot) }, error: null };
+  if (!row.id) return failure("The exercise substitution could not be confirmed.");
+  return { data: { exerciseId: text(row.exercise_id), exerciseNameSnapshot: text(row.exercise_name_snapshot), selectionRevision: number(row.selection_revision) }, error: null };
 }
 
 export async function saveRebuiltSet(

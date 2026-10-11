@@ -44,5 +44,7 @@ for migration in "$project_root"/supabase/migrations/[0-9][0-9][0-9][0-9]_*.sql;
 done
 run_sql < "$project_root/scripts/postgres-validation-grants.sql"
 run_sql < "$project_root/scripts/postgres-validation-tests.sql"
+run_sql < "$project_root/supabase/proposals/0011_training_substitution_audit.sql"
+run_sql < "$project_root/scripts/postgres-substitution-proposal-tests.sql"
 
-echo "PostgreSQL validation passed in disposable container: $container_name"
+echo "PostgreSQL foundation and substitution-proposal validation passed in disposable container: $container_name"

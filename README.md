@@ -84,6 +84,8 @@ See [supabase/README.md](supabase/README.md) for migration and security details.
 
 ## Validation
 
+The read-only coaching foundation at `/app/analyst` provides exercise-specific next-session targets and equipment alternatives. It is linked from the Dashboard and an active rebuilt workout. Expanded Groq conversation and persistent substitution/preferences await explicit approval; see [Training Analyst architecture and schema proposal](docs/engineering/TRAINING-ANALYST.md). Existing training records and the current Groq review are unchanged.
+
 ```bash
 npm run validate:training-foundation
 npm run test:training-rebuild

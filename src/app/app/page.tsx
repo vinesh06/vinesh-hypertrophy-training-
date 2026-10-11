@@ -617,7 +617,10 @@ export default async function AppHomePage() {
               </Link>
             </div>
           </Card>
-          <TrainingAnalystCard available={canUseTrainingAnalyst()} />
+          <div className="space-y-3">
+            <Link href="/app/analyst" className="inline-flex min-h-11 items-center text-sm font-semibold text-lime-200 hover:text-lime-100">View next-session targets & alternatives →</Link>
+            <TrainingAnalystCard available={canUseTrainingAnalyst()} />
+          </div>
         </div>
       </section>
     </div>

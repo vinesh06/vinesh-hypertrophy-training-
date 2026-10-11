@@ -97,7 +97,26 @@ export function applyTrainingAlternative(sessionExercise, alternative) {
     exerciseId: alternative.exercise.id,
     exerciseNameSnapshot: alternative.exercise.displayName,
     loggingUnit: alternative.exercise.loggingUnit,
+    targetSets: alternative.targetSets,
+    repMin: alternative.repMin,
+    repMax: alternative.repMax,
+    rirTarget: alternative.rirTarget,
+    restSeconds: alternative.restSeconds,
+    progressionIncrementKg: alternative.progressionIncrementKg,
   };
+}
+
+/** Client-side feedback only. The confirmation RPC remains authoritative. */
+export function validateSubstitutionConfirmation(confirmation) {
+  if (!confirmation || typeof confirmation !== "object") return "Confirm the substitution details.";
+  if (typeof confirmation.reason !== "string" || confirmation.reason.trim().length < 1 || confirmation.reason.trim().length > 400)
+    return "Add a substitution reason between 1 and 400 characters.";
+  if (!Number.isInteger(confirmation.expectedRevision) || confirmation.expectedRevision < 0)
+    return "This exercise changed. Refresh the workout before confirming.";
+  if (typeof confirmation.requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(confirmation.requestId))
+    return "Could not prepare a safe substitution request. Please try again.";
+  if (typeof confirmation.saveAsPreference !== "boolean") return "Choose whether to save this preference.";
+  return null;
 }
 
 export function formatTrainingSet(set, loggingUnit) {
