@@ -25,6 +25,8 @@ export function RebuiltWorkoutExperience({
   const [selectedSlot, setSelectedSlot] = useState<RebuiltTrainingSlot | null>(null);
   const [loaded, setLoaded] = useState<LoadedSession | null>(null);
   const [loading, setLoading] = useState(true);
+  const [needsInitialization, setNeedsInitialization] = useState(false);
+  const [initializing, setInitializing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previous, setPrevious] = useState<Record<string, TrainingSetLog[]>>({});
@@ -32,13 +34,14 @@ export function RebuiltWorkoutExperience({
   const loadProgram = useCallback(async () => {
     setError(null);
     const client = createClient();
-    let result = await loadActiveRebuiltProgram(client);
+    const result = await loadActiveRebuiltProgram(client);
     if (result.error?.message === "No active rebuilt programme is installed.") {
-      const seeded = await client.rpc("create_initial_mens_physique_program");
-      if (seeded.error) { setError("Your rebuilt programme could not be initialized. Please try again before starting a workout."); return; }
-      result = await loadActiveRebuiltProgram(client);
+      setNeedsInitialization(true);
+      setSelectedSlot(null);
+      return;
     }
     if (result.error) { setError(result.error.message); return; }
+    setNeedsInitialization(false);
     setSelectedSlot(resolveScheduledTrainingSlot(result.data.slots, scheduledWeekday));
   }, [scheduledWeekday]);
 
@@ -51,6 +54,19 @@ export function RebuiltWorkoutExperience({
     void bootstrap();
     return () => { cancelled = true; };
   }, [loadProgram]);
+
+  async function initializeProgram() {
+    setInitializing(true);
+    setError(null);
+    const seeded = await createClient().rpc("create_initial_mens_physique_program");
+    if (seeded.error) {
+      setError("Your four-day programme could not be initialized. Please try again before starting a workout.");
+      setInitializing(false);
+      return;
+    }
+    await loadProgram();
+    setInitializing(false);
+  }
 
   async function start() {
     if (!selectedSlot) return;
@@ -67,6 +83,7 @@ export function RebuiltWorkoutExperience({
   }
 
   if (loading) return <LoadingState label="Loading rebuilt training…" />;
+  if (!loaded && needsInitialization) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">FOUR-DAY PROGRAMME</p><h1 className="mt-1 text-2xl font-semibold">Initialize your new training plan</h1><p className="mt-2 text-sm text-zinc-400">This creates your personal Monday, Tuesday, Thursday, and Saturday programme once. It does not alter legacy workouts, history, or bodyweight data.</p><Button className="mt-4 w-full" loading={initializing} onClick={initializeProgram}>Initialize four-day programme</Button>{error ? <p role="alert" className="mt-3 text-sm text-red-300">{error}</p> : null}</Card></div>;
   if (error && !loaded) return <EmptyState title="Rebuilt training unavailable" description={error} />;
   if (!loaded && !selectedSlot) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">{scheduledWeekdayLabel.toUpperCase()}</p><h1 className="mt-1 text-2xl font-semibold">Rest day</h1><p className="mt-2 text-sm text-zinc-400">Your rebuilt programme has no scheduled training slot today. Training resumes on its next planned day.</p></Card></div>;
   if (!loaded) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">{scheduledWeekdayLabel.toUpperCase()} · PLANNED TRAINING</p><h1 className="mt-1 text-2xl font-semibold">{selectedSlot?.name}</h1><p className="mt-2 text-sm text-zinc-400">Exercise alternatives are selected inside this workout; they do not change today’s training slot.</p><Button className="mt-4 w-full" loading={starting} onClick={start} disabled={!selectedSlot}>Start or resume {selectedSlot?.name || "session"}</Button>{error ? <p role="alert" className="mt-3 text-sm text-red-300">{error}</p> : null}</Card></div>;

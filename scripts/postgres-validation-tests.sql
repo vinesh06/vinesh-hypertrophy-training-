@@ -99,8 +99,14 @@ begin
   if (select count(*) from public.training_programs where user_id = auth.uid()) <> 1 then
     raise exception 'Programme seed created duplicate programmes';
   end if;
+  if (select count(*) from public.training_programs where user_id = auth.uid() and is_active) <> 1 then
+    raise exception 'Programme seed did not leave exactly one active programme';
+  end if;
   if (select count(*) from public.training_program_slots where program_id = first_program) <> 4 then
     raise exception 'Programme seed did not create four training slots';
+  end if;
+  if (select array_agg(weekday order by weekday) from public.training_program_slots where program_id = first_program) <> array[1, 2, 4, 6]::smallint[] then
+    raise exception 'Programme seed has an unexpected four-day weekday schedule';
   end if;
 
   select id into upper_a from public.training_program_slots where program_id = first_program and weekday = 1;

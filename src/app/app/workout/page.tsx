@@ -13,9 +13,13 @@ import type {
   WorkoutSession,
 } from "@/components/workout/types";
 import { createClient } from "@/lib/supabase/server";
-import { localDateKey, localDayOfWeek, localWeekdayLabel } from "@/lib/training-calendar";
+import { addDaysToDateKey, localDateKey, localDayOfWeek, localWeekdayLabel, localWeekStart } from "@/lib/training-calendar";
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
+import {
+  isLegacyWorkoutDayComplete,
+  legacySessionsForCalendarWeek,
+} from "@/lib/legacy-workout-session-logic.mjs";
 
 type WorkoutDay = {
   id: string;
@@ -109,21 +113,30 @@ export default async function WorkoutPage({
   const params = await searchParams;
   const requestedReschedule =
     typeof params.reschedule === "string" ? params.reschedule : undefined;
-  const { data: weekSessions } = await supabase
-    .from("workout_sessions")
-    .select("id, workout_day_id, started_at, completed_at")
-    .eq("week_number", week);
-  const sessions = (weekSessions || []) as SessionRow[];
-  const activeByDay = new Map(
-    sessions
-      .filter((session) => !session.completed_at)
-      .map((session) => [session.workout_day_id, session]),
-  );
-  const completedDayIds = new Set(
-    sessions
-      .filter((session) => session.completed_at)
-      .map((session) => session.workout_day_id),
-  );
+  const weekStart = localWeekStart(timeZone, now);
+  const weekEnd = addDaysToDateKey(weekStart, 7);
+  const completedLookback = new Date(
+    now.getTime() - 14 * 24 * 60 * 60 * 1000,
+  ).toISOString();
+  const [{ data: activeSessionData }, { data: completedSessionData }] =
+    await Promise.all([
+      supabase
+        .from("workout_sessions")
+        .select("id, workout_day_id, started_at, completed_at")
+        .is("completed_at", null),
+      supabase
+        .from("workout_sessions")
+        .select("id, workout_day_id, started_at, completed_at")
+        .not("completed_at", "is", null)
+        .gte("completed_at", completedLookback),
+    ]);
+  const { activeByDay, completedDayIds } = legacySessionsForCalendarWeek({
+    activeSessions: (activeSessionData || []) as SessionRow[],
+    completedSessions: (completedSessionData || []) as SessionRow[],
+    weekStart,
+    weekEnd,
+    localDateKey: (value: Date) => localDateKey(timeZone, value),
+  });
   const pastWorkoutDays = program.workout_days.filter(
     (day) =>
       day.name !== "REST" &&
@@ -166,8 +179,14 @@ export default async function WorkoutPage({
     );
   const day = selectedRescheduledDay || today;
   if (!day) return null;
+  const session = (activeByDay.get(day.id) || null) as WorkoutSession | null;
   const completedThisWeek =
-    !selectedRescheduledDay && completedDayIds.has(day.id);
+    !selectedRescheduledDay &&
+    isLegacyWorkoutDayComplete({
+      completedDayIds,
+      workoutDayId: day.id,
+      activeSession: session,
+    });
   if (completedThisWeek)
     return (
       <div className="space-y-7">
@@ -189,7 +208,6 @@ export default async function WorkoutPage({
     "previous_workout_performance",
     { p_workout_day_id: day.id },
   );
-  const session = (activeByDay.get(day.id) || null) as WorkoutSession | null;
   let logs: LoggedSet[] = [];
   if (session) {
     const { data: logData } = await supabase

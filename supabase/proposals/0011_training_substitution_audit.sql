@@ -296,7 +296,7 @@ revoke all on function public.start_or_resume_training_session(uuid, date) from 
 -- The existing unaudited selector must be disabled in the same release that
 -- changes the UI to call the confirmed RPC below; otherwise it could bypass
 -- the immutable event trail.
-revoke all on function public.select_training_session_alternative(uuid, uuid) from public, anon, authenticated;
+revoke all on function public.select_training_session_alternative(uuid, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.confirm_training_session_substitution(uuid, uuid, text, integer, uuid, boolean) from public, anon;
 revoke all on function public.clear_training_slot_exercise_preference(uuid, text) from public, anon;
 grant execute on function public.confirm_training_session_substitution(uuid, uuid, text, integer, uuid, boolean) to authenticated;

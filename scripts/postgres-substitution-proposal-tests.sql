@@ -12,8 +12,21 @@ begin
   if has_function_privilege('anon', 'public.confirm_training_session_substitution(uuid,uuid,text,integer,uuid,boolean)', 'execute')
     or has_function_privilege('anon', 'public.clear_training_slot_exercise_preference(uuid,text)', 'execute')
     or has_function_privilege('anon', 'public.start_or_resume_training_session(uuid,date)', 'execute')
-    or has_function_privilege('authenticated', 'public.select_training_session_alternative(uuid,uuid)', 'execute') then
+    or has_function_privilege('authenticated', 'public.select_training_session_alternative(uuid,uuid)', 'execute')
+    or has_function_privilege('service_role', 'public.select_training_session_alternative(uuid,uuid)', 'execute') then
     raise exception 'Substitution function permissions are too broad';
+  end if;
+  if exists (
+    select 1
+    from pg_proc procedure
+    cross join lateral aclexplode(coalesce(procedure.proacl, acldefault('f', procedure.proowner))) privilege
+    where procedure.oid = 'public.select_training_session_alternative(uuid,uuid)'::regprocedure
+      and privilege.grantee = 0 and privilege.privilege_type = 'EXECUTE'
+  ) then
+    raise exception 'PUBLIC retains EXECUTE on the old unaudited selector';
+  end if;
+  if not has_function_privilege('postgres', 'public.select_training_session_alternative(uuid,uuid)', 'execute') then
+    raise exception 'Migration runner owner unexpectedly lost old selector privilege';
   end if;
   if has_table_privilege('authenticated', 'public.training_session_exercises', 'insert,update,delete')
     or has_table_privilege('authenticated', 'public.training_set_logs', 'insert,update,delete') then

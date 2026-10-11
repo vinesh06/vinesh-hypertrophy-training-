@@ -618,7 +618,29 @@ export default async function AppHomePage() {
             </div>
           </Card>
           <div className="space-y-3">
-            <Link href="/app/analyst" className="inline-flex min-h-11 items-center text-sm font-semibold text-lime-200 hover:text-lime-100">View next-session targets & alternatives →</Link>
+            <Link
+              href="/app/analyst"
+              className="group block rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
+            >
+              <Card className="border-lime-300/20 bg-gradient-to-br from-lime-300/[0.08] to-white/[0.02] transition-colors group-hover:border-lime-300/35">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-bold tracking-[0.14em] text-lime-200">
+                      AI TRAINING ANALYST
+                    </p>
+                    <h2 className="mt-1 text-lg font-semibold">
+                      Review your next best move
+                    </h2>
+                    <p className="mt-2 text-sm leading-6 text-zinc-400">
+                      Explore evidence-based targets and exercise alternatives.
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-sm font-semibold text-lime-200 transition-transform group-hover:translate-x-0.5">
+                    Open →
+                  </span>
+                </div>
+              </Card>
+            </Link>
             <TrainingAnalystCard available={canUseTrainingAnalyst()} />
           </div>
         </div>

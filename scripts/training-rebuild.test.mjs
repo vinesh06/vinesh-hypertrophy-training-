@@ -14,6 +14,10 @@ import {
   validateTrainingSetDraft,
 } from "../src/lib/training-rebuild-logic.mjs";
 import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
+import {
+  isLegacyWorkoutDayComplete,
+  legacySessionsForCalendarWeek,
+} from "../src/lib/legacy-workout-session-logic.mjs";
 import { recommendProgression, suggestSubstitutes, summarizeMuscleCredit, validateAnalystRequest } from "../src/lib/training-coach.mjs";
 import { buildAnalystProviderRequest, createAnalystRateLimiter, minimizeAnalystEvidence, requestGroqTrainingAnalysis, validateAnalystOutput } from "../src/lib/training-analyst-provider.mjs";
 
@@ -127,7 +131,7 @@ test("unapplied substitution proposal preserves originals and blocks the unaudit
   assert.match(proposal, /training_session_exercise_substitutions/);
   assert.match(proposal, /unique \(training_session_exercise_id, request_id\)/);
   assert.match(proposal, /confirm_training_session_substitution/);
-  assert.match(proposal, /revoke all on function public\.select_training_session_alternative\(uuid, uuid\) from public, anon, authenticated/);
+  assert.match(proposal, /revoke all on function public\.select_training_session_alternative\(uuid, uuid\) from public, anon, authenticated, service_role/);
   assert.match(proposal, /revoke all on function public\.start_or_resume_training_session\(uuid, date\) from public, anon/);
   assert.match(proposal, /grant execute on function public\.confirm_training_session_substitution/);
 });
@@ -320,6 +324,24 @@ test("legacy routes remain selected unless both rollout approvals are true", () 
   assert.equal(hasExplicitRebuiltTrainingRollout("true", "false"), false);
   assert.equal(hasExplicitRebuiltTrainingRollout("false", "true"), false);
   assert.equal(hasExplicitRebuiltTrainingRollout("true", "true"), true);
+});
+
+test("legacy completion state uses the local calendar week, not a reused programme week number", () => {
+  const state = legacySessionsForCalendarWeek({
+    activeSessions: [{ id: "active", workout_day_id: "lower-a", started_at: "2026-10-12T09:00:00Z", completed_at: null }],
+    completedSessions: [
+      { id: "historical", workout_day_id: "upper-a", started_at: "2026-07-01T09:00:00Z", completed_at: "2026-07-01T10:00:00Z" },
+      { id: "current", workout_day_id: "lower-a", started_at: "2026-10-13T09:00:00Z", completed_at: "2026-10-13T10:00:00Z" },
+    ],
+    weekStart: "2026-10-12",
+    weekEnd: "2026-10-19",
+    localDateKey: (value) => value.toISOString().slice(0, 10),
+  });
+  assert.equal(state.activeByDay.get("lower-a")?.id, "active", "an unfinished session remains resumable");
+  assert.equal(state.completedDayIds.has("upper-a"), false, "a completed historical session cannot complete this calendar week");
+  assert.equal(state.completedDayIds.has("lower-a"), true, "a genuine current-week completion remains complete");
+  assert.equal(isLegacyWorkoutDayComplete({ completedDayIds: state.completedDayIds, workoutDayId: "lower-a", activeSession: state.activeByDay.get("lower-a") }), false, "an unfinished session takes precedence over a completed historical record");
+  assert.equal(isLegacyWorkoutDayComplete({ completedDayIds: state.completedDayIds, workoutDayId: "lower-a", activeSession: null }), true, "a genuine completed session still shows completion when no active session exists");
 });
 
 test("an actual alternative preserves the prescribed session role", () => {
