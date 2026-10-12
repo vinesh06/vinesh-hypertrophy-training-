@@ -507,7 +507,7 @@ export default async function AppHomePage() {
       )}
       <section>
         <h2 className="mb-4 text-sm font-semibold tracking-wide text-zinc-300">
-          TRAINING SNAPSHOT
+          {rebuiltEnabled ? "LEGACY TRAINING SNAPSHOT" : "TRAINING SNAPSHOT"}
         </h2>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <StatCard
@@ -515,22 +515,38 @@ export default async function AppHomePage() {
             value={
               bodyweight ? Number(bodyweight.weight).toFixed(1) + " kg" : "—"
             }
-            detail={bodyweight ? "Latest check-in" : "No check-ins yet"}
+            detail={
+              bodyweight
+                ? rebuiltEnabled
+                  ? "Shared athlete measurement"
+                  : "Latest check-in"
+                : "No check-ins yet"
+            }
           />
           <StatCard
-            label="This week"
+            label={rebuiltEnabled ? "Legacy this week" : "This week"}
             value={
               program ? `${completedWorkouts} / ${plannedDays.length}` : "—"
             }
-            detail="Completed workouts"
+            detail={
+              rebuiltEnabled ? "Completed legacy workouts" : "Completed workouts"
+            }
           />
           <StatCard
-            label="Training streak"
+            label={
+              rebuiltEnabled ? "Legacy training streak" : "Training streak"
+            }
             value={streak ? streak + " day" + (streak === 1 ? "" : "s") : "—"}
-            detail={streak ? "Consecutive days" : "No active streak"}
+            detail={
+              streak
+                ? rebuiltEnabled
+                  ? "Legacy consecutive days"
+                  : "Consecutive days"
+                : "No active streak"
+            }
           />
           <StatCard
-            label="Latest PR"
+            label={rebuiltEnabled ? "Latest legacy PR" : "Latest PR"}
             value={recentRecord ? "Tracked" : "—"}
             detail={
               recentRecord
@@ -545,9 +561,11 @@ export default async function AppHomePage() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-bold tracking-[0.14em] text-zinc-500">
-                RECENT ACTIVITY
+                {rebuiltEnabled ? "LEGACY RECENT ACTIVITY" : "RECENT ACTIVITY"}
               </p>
-              <h2 className="mt-1 text-lg font-semibold">Completed workouts</h2>
+              <h2 className="mt-1 text-lg font-semibold">
+                {rebuiltEnabled ? "Completed legacy workouts" : "Completed workouts"}
+              </h2>
             </div>
             <Link
               href="/app/history"

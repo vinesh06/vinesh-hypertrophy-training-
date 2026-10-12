@@ -326,6 +326,23 @@ test("legacy routes remain selected unless both rollout approvals are true", () 
   assert.equal(hasExplicitRebuiltTrainingRollout("true", "true"), true);
 });
 
+test("rebuilt mode clearly labels legacy dashboard and progress metrics", async () => {
+  const dashboard = await readFile(new URL("../src/app/app/page.tsx", import.meta.url), "utf8");
+  const progress = await readFile(new URL("../src/app/app/progress/page.tsx", import.meta.url), "utf8");
+
+  assert.match(dashboard, /rebuiltEnabled \? "LEGACY TRAINING SNAPSHOT" : "TRAINING SNAPSHOT"/);
+  assert.match(dashboard, /rebuiltEnabled \? "Legacy this week" : "This week"/);
+  assert.match(dashboard, /rebuiltEnabled \? "Legacy training streak" : "Training streak"/);
+  assert.match(dashboard, /rebuiltEnabled \? "Latest legacy PR" : "Latest PR"/);
+  assert.match(dashboard, /rebuiltEnabled \? "LEGACY RECENT ACTIVITY" : "RECENT ACTIVITY"/);
+  assert.match(dashboard, /Shared athlete measurement/);
+  assert.match(progress, /SHARED ATHLETE DATA/);
+  assert.match(progress, /LEGACY PROGRAMME/);
+  assert.match(progress, /REBUILT PROGRAMME/);
+  assert.match(progress, /rebuiltEnabled \? \(/);
+  assert.match(progress, /: \(\s*<div className="grid gap-5 lg:grid-cols-2">\{sharedBodyweight\}\{legacyTrainingMetrics\}/);
+});
+
 test("legacy completion state uses the local calendar week, not a reused programme week number", () => {
   const state = legacySessionsForCalendarWeek({
     activeSessions: [{ id: "active", workout_day_id: "lower-a", started_at: "2026-10-12T09:00:00Z", completed_at: null }],

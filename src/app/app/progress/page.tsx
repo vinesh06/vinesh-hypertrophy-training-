@@ -77,5 +77,43 @@ export default async function ProgressPage() {
     })),
     muscles: Array.from(muscleTotals, ([name, totals]) => ({ name, ...totals })),
   } : null;
-  return <div className="mx-auto max-w-5xl space-y-7"><PageHeader eyebrow="MY PROGRESS" title="Measured progress." description="Bodyweight, logged strength, personal records, and real programme adherence." /><div className="grid gap-5 lg:grid-cols-2"><BodyweightCard initialLogs={(bodyweight || []) as { weight: number; recorded_at: string }[]} /><StrengthSection /><PRList records={(records || []) as Record[]} /><TrainingConsistencyCard completed={completed} scheduled={scheduled} weeks={weeks} /></div>{rebuiltEnabled ? <section className="space-y-4"><div><p className="text-xs font-bold tracking-[0.15em] text-sky-200">REBUILT PROGRAMME</p><h2 className="mt-1 text-xl font-semibold">New training data</h2><p className="mt-1 text-sm text-zinc-500">Shown separately from legacy programme analytics; no historical rows are copied or double-counted.</p></div>{rebuiltOverview ? <RebuiltTrainingOverview data={rebuiltOverview} /> : <p className="text-sm text-zinc-500">Your rebuilt programme will show analytics after it is initialized.</p>}</section> : null}</div>;
+  const sharedBodyweight = <BodyweightCard initialLogs={(bodyweight || []) as { weight: number; recorded_at: string }[]} />;
+  const legacyTrainingMetrics = <><StrengthSection /><PRList records={(records || []) as Record[]} /><TrainingConsistencyCard completed={completed} scheduled={scheduled} weeks={weeks} /></>;
+  return (
+    <div className="mx-auto max-w-5xl space-y-7">
+      <PageHeader eyebrow="MY PROGRESS" title="Measured progress." description="Bodyweight, logged strength, personal records, and real programme adherence." />
+      {rebuiltEnabled ? (
+        <>
+          <section className="space-y-4">
+            <div>
+              <p className="text-xs font-bold tracking-[0.15em] text-zinc-500">SHARED ATHLETE DATA</p>
+              <h2 className="mt-1 text-xl font-semibold">Bodyweight</h2>
+              <p className="mt-1 text-sm text-zinc-500">Bodyweight is shared across legacy and rebuilt training history.</p>
+            </div>
+            {sharedBodyweight}
+          </section>
+          <section className="space-y-4">
+            <div>
+              <p className="text-xs font-bold tracking-[0.15em] text-zinc-500">LEGACY PROGRAMME</p>
+              <h2 className="mt-1 text-xl font-semibold">Legacy training metrics</h2>
+              <p className="mt-1 text-sm text-zinc-500">Strength, personal records, and consistency below are calculated only from your legacy programme history.</p>
+            </div>
+            <div className="grid gap-5 lg:grid-cols-2">{legacyTrainingMetrics}</div>
+          </section>
+        </>
+      ) : (
+        <div className="grid gap-5 lg:grid-cols-2">{sharedBodyweight}{legacyTrainingMetrics}</div>
+      )}
+      {rebuiltEnabled ? (
+        <section className="space-y-4">
+          <div>
+            <p className="text-xs font-bold tracking-[0.15em] text-sky-200">REBUILT PROGRAMME</p>
+            <h2 className="mt-1 text-xl font-semibold">New training data</h2>
+            <p className="mt-1 text-sm text-zinc-500">Shown separately from legacy programme analytics; no historical rows are copied or double-counted.</p>
+          </div>
+          {rebuiltOverview ? <RebuiltTrainingOverview data={rebuiltOverview} /> : <p className="text-sm text-zinc-500">Your rebuilt programme will show analytics after it is initialized.</p>}
+        </section>
+      ) : null}
+    </div>
+  );
 }
