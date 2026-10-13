@@ -136,6 +136,12 @@ test("unapplied substitution proposal preserves originals and blocks the unaudit
   assert.match(proposal, /grant execute on function public\.confirm_training_session_substitution/);
 });
 
+test("rebuilt session loading explicitly embeds the actual performed exercise", async () => {
+  const adapter = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
+  assert.match(adapter, /exercise_library!exercise_id\(logging_unit\)/);
+  assert.doesNotMatch(adapter, /exercise_library\(logging_unit\)/);
+});
+
 test("muscle credit excludes warmups and keeps direct/secondary contribution separate without duplicates", () => {
   const session = coachHistory([10, 9, 8]);
   session.sets.push({ ...session.sets[0], set_kind: "warmup" });

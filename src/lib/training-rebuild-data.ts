@@ -195,7 +195,7 @@ export async function loadRebuiltSession(
 
   const { data: exerciseRows, error: exerciseError } = await client
     .from("training_session_exercises")
-    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, exercise_library(logging_unit)")
+    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, exercise_library!exercise_id(logging_unit)")
     .eq("training_session_id", sessionId)
     .order("order_index");
   if (exerciseError) return databaseFailure(exerciseError);
