@@ -58,7 +58,7 @@ begin
   if jsonb_typeof(p_exercises) <> 'array' or jsonb_array_length(p_exercises) = 0 or jsonb_array_length(p_exercises) > 30 then raise exception 'Provide between one and thirty performed exercises'; end if;
   if not exists (select 1 from public.training_program_slots slot join public.training_programs program on program.id = slot.program_id where slot.id = p_training_slot_id and program.user_id = v_user_id and program.is_active) then raise exception 'Training slot is not available to this user'; end if;
 
-  v_fingerprint := encode(digest(jsonb_build_object('slot', p_training_slot_id, 'occurred_on', p_occurred_on, 'exercises', p_exercises)::text, 'sha256'), 'hex');
+  v_fingerprint := encode(extensions.digest(jsonb_build_object('slot', p_training_slot_id, 'occurred_on', p_occurred_on, 'exercises', p_exercises)::text, 'sha256'), 'hex');
   -- Serialise every reuse of a request UUID before comparing its immutable
   -- payload. The slot/date lock separately serialises duplicate-date checks.
   perform pg_advisory_xact_lock(hashtextextended(v_user_id::text || ':historical-request:' || p_request_id::text, 0));

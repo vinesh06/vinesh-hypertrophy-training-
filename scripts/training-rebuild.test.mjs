@@ -147,6 +147,7 @@ test("unapplied historical-workout proposal is atomic, authenticated, and does n
   assert.match(proposal, /Historical workouts must be dated before today/);
   assert.doesNotMatch(proposal, /training_time_zone|pg_timezone_names|p_time_zone/);
   assert.match(proposal, /now\(\) at time zone 'Asia\/Kuala_Lumpur'/);
+  assert.match(proposal, /extensions\.digest\(jsonb_build_object/);
   assert.match(proposal, /pg_advisory_xact_lock/);
   assert.match(proposal, /historical-request/);
   assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\)/);
