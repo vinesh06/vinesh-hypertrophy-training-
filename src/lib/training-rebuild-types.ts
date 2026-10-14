@@ -54,6 +54,27 @@ export type TrainingSessionExercise = {
 
 export type TrainingSetDraft = Omit<TrainingSetLog, "id" | "sessionExerciseId">;
 
+export type HistoricalTrainingSetDraft = TrainingSetDraft & { notes?: string | null };
+
+export type HistoricalTrainingExerciseSubmission = {
+  trainingSlotExerciseId: string;
+  loggingUnit: TrainingLoggingUnit;
+  sets: HistoricalTrainingSetDraft[];
+};
+
+export type HistoricalTrainingSessionSubmission = {
+  trainingSlotId: string;
+  occurredOn: string;
+  requestId: string;
+  exercises: HistoricalTrainingExerciseSubmission[];
+};
+
+export type HistoricalTrainingSessionResult = {
+  id: string;
+  occurredOn: string;
+  completedAt: string;
+};
+
 export type RebuiltTrainingProgram = {
   id: string;
   name: string;

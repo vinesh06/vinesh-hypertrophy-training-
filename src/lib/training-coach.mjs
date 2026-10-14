@@ -1,13 +1,13 @@
 /** Provider-independent coaching. History must contain completed, actual exercises. */
 /** @typedef {{set_number:number, reps:number, rir_actual:number|null, load_kg:number|null, assistance_kg:number|null, set_kind?:string}} CoachSet */
-/** @typedef {{exerciseId:string, completedAt:string, sets:CoachSet[]}} CoachPerformance */
+/** @typedef {{exerciseId:string, occurredOn:string, sets:CoachSet[]}} CoachPerformance */
 /** @typedef {{exerciseId:string, loggingUnit:string, targetSets:number, repMin:number, repMax:number, rirTarget:number, progressionIncrementKg:number|null}} CoachPrescription */
 
 /** @param {CoachPrescription} prescription @param {CoachPerformance[]} history */
 export function recommendProgression(prescription, history) {
   const { exerciseId, loggingUnit, targetSets, repMin, repMax, rirTarget } = prescription;
   const performances = history.filter((entry) => entry.exerciseId === exerciseId)
-    .sort((a, b) => b.completedAt.localeCompare(a.completedAt)).slice(0, 6)
+    .sort((a, b) => b.occurredOn.localeCompare(a.occurredOn)).slice(0, 6)
     .map((entry) => ({ ...entry, sets: entry.sets.filter((set) => set.set_kind !== "warmup").sort((a, b) => a.set_number - b.set_number) }));
   const latest = performances[0];
   const result = {

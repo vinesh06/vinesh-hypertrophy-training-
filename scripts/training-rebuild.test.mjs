@@ -14,6 +14,7 @@ import {
   validateTrainingSetDraft,
 } from "../src/lib/training-rebuild-logic.mjs";
 import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
+import { historicalSubmissionFingerprint, historicalWorkoutPayload, validateHistoricalOccurrenceDate, validateHistoricalWorkoutSubmission } from "../src/lib/historical-workout-logic.mjs";
 import {
   isLegacyWorkoutDayComplete,
   legacySessionsForCalendarWeek,
@@ -22,8 +23,8 @@ import { recommendProgression, suggestSubstitutes, summarizeMuscleCredit, valida
 import { buildAnalystProviderRequest, createAnalystRateLimiter, minimizeAnalystEvidence, requestGroqTrainingAnalysis, validateAnalystOutput } from "../src/lib/training-analyst-provider.mjs";
 
 const coachPrescription = { exerciseId: "press", loggingUnit: "external_load_kg", targetSets: 3, repMin: 6, repMax: 10, rirTarget: 2, progressionIncrementKg: 2.5 };
-function coachHistory(reps, completedAt = "2026-10-10T10:00:00Z", exerciseId = "press", load = 60, rir = 2) {
-  return { exerciseId, completedAt, sets: reps.map((rep, index) => ({ set_number: index + 1, set_kind: "working", reps: rep, rir_actual: rir, load_kg: load, assistance_kg: null })) };
+function coachHistory(reps, occurredOn = "2026-10-10", exerciseId = "press", load = 60, rir = 2) {
+  return { exerciseId, occurredOn, sets: reps.map((rep, index) => ({ set_number: index + 1, set_kind: "working", reps: rep, rir_actual: rir, load_kg: load, assistance_kg: null })) };
 }
 
 test("coach builds reps before increasing the configured load", () => {
@@ -99,7 +100,7 @@ function analystEvidenceFixture() {
     bodyweight: { current: 70, previous: 69.8, recordedAt: "2026-10-11T01:00:00Z" },
     targets: [{ exerciseId: "private-exercise-id", exerciseName: "Incline Press", slotName: "Upper A", loggingUnit: "external_load_kg", decision: "increase_reps", rirTarget: 2, evidence: "9 / 8 / 8", uncertainty: "Baseline", targets: [{ setNumber: 1, reps: 10, loadKg: 60, assistanceKg: null }] }],
     muscles: [{ muscle: "upper_chest", directSets: 3, secondaryCredit: 0 }],
-    actualHistory: [{ sessionId: "private-session-id", completedAt: "2026-10-11T01:00:00Z", exercises: [{ exerciseId: "private-exercise-id", name: "Incline Press", selectedOptionId: "private-option-id", workingSets: [{ set_kind: "working", set_number: 1, load_kg: 60, assistance_kg: null, reps: 9, rir_actual: 2 }] }] }],
+    actualHistory: [{ sessionId: "private-session-id", occurredOn: "2026-10-11", exercises: [{ exerciseId: "private-exercise-id", name: "Incline Press", selectedOptionId: "private-option-id", workingSets: [{ set_kind: "working", set_number: 1, load_kg: 60, assistance_kg: null, reps: 9, rir_actual: 2 }] }] }],
     schedule: [], substitutions: [], limitations: ["Limited history"],
   };
 }
@@ -136,6 +137,38 @@ test("unapplied substitution proposal preserves originals and blocks the unaudit
   assert.match(proposal, /grant execute on function public\.confirm_training_session_substitution/);
 });
 
+test("unapplied historical-workout proposal is atomic, authenticated, and does not backfill dates", async () => {
+  const proposal = await readFile(new URL("../supabase/proposals/0012_historical_training_sessions.sql", import.meta.url), "utf8");
+  assert.match(proposal, /PROPOSAL ONLY/);
+  assert.match(proposal, /add column if not exists occurred_on date/);
+  assert.match(proposal, /add column if not exists entry_kind text/);
+  assert.doesNotMatch(proposal, /update public\.training_sessions/i);
+  assert.match(proposal, /record_completed_training_session/);
+  assert.match(proposal, /Historical workouts must be dated before today/);
+  assert.doesNotMatch(proposal, /training_time_zone|pg_timezone_names|p_time_zone/);
+  assert.match(proposal, /now\(\) at time zone 'Asia\/Kuala_Lumpur'/);
+  assert.match(proposal, /pg_advisory_xact_lock/);
+  assert.match(proposal, /historical-request/);
+  assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\)/);
+  assert.match(proposal, /revoke insert, update, delete on public\.training_sessions from public, anon, authenticated/);
+  assert.match(proposal, /revoke all on function public\.record_completed_training_session[\s\S]*service_role/);
+  const analystContext = await readFile(new URL("../src/lib/training-analyst-context.ts", import.meta.url), "utf8");
+  assert.match(analystContext, /occurred_on \|\| session\.scheduled_for/);
+  assert.doesNotMatch(analystContext, /completedAt: session\.completed_at/);
+  const localRunner = await readFile(new URL("./validate-past-workout-proposal-local-postgres.sh", import.meta.url), "utf8");
+  assert.match(localRunner, /Refusing non-local PostgreSQL host/);
+  assert.match(localRunner, /Refusing a non-fresh disposable database/);
+  assert.match(localRunner, /postgres-past-workout-concurrency-worker\.sql/);
+  assert.match(localRunner, /0001_hypertrophy_foundation\.sql/);
+  assert.match(localRunner, /0010_training_rebuild_foundation\.sql/);
+  assert.match(localRunner, /0011 is an explicit proposal dependency/);
+  assert.match(localRunner, /readiness barrier/);
+  assert.match(localRunner, /lock holder/);
+  assert.match(localRunner, /pg_stat_activity/);
+  assert.match(localRunner, /did not both block on the request-ID lock/);
+  assert.doesNotMatch(localRunner, /migrations\/\[0-9\]\[0-9\]\[0-9\]\[0-9\]_\*\.sql/);
+});
+
 test("rebuilt session loading explicitly embeds the actual performed exercise", async () => {
   const adapter = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
   assert.match(adapter, /exercise_library!exercise_id\(logging_unit\)/);
@@ -162,7 +195,11 @@ test("muscle credit excludes warmups and keeps direct/secondary contribution sep
 async function mockedEvidenceLoader() {
   const compile = async (path) => ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
   const moduleUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
-  const data = moduleUrl(await compile("../src/lib/training-rebuild-data.ts"));
+  const rebuildLogic = new URL("../src/lib/training-rebuild-logic.mjs", import.meta.url).href;
+  const historicalLogic = moduleUrl((await readFile(new URL("../src/lib/historical-workout-logic.mjs", import.meta.url), "utf8"))
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
+  const data = moduleUrl((await compile("../src/lib/training-rebuild-data.ts"))
+    .replace('"./historical-workout-logic.mjs"', JSON.stringify(historicalLogic)));
   const calendar = moduleUrl(await compile("../src/lib/training-calendar.ts"));
   const coach = new URL("../src/lib/training-coach.mjs", import.meta.url).href;
   const context = (await compile("../src/lib/training-analyst-context.ts"))
@@ -186,6 +223,7 @@ function fakeReadClient(tables) {
         is(key, value) { rows = rows.filter((row) => row[key] === value); return query; },
         not(key, _op, value) { rows = rows.filter((row) => row[key] !== value); return query; },
         gte(key, value) { rows = rows.filter((row) => row[key] >= value); return query; },
+        lte(key, value) { rows = rows.filter((row) => row[key] <= value); return query; },
         lt(key, value) { rows = rows.filter((row) => row[key] < value); return query; },
         order(key, options) { rows = [...rows].sort((a, b) => String(a[key]).localeCompare(String(b[key])) * (options?.ascending === false ? -1 : 1)); return query; },
         limit(count, options) { if (!options) rows = rows.slice(0, count); return query; },
@@ -330,6 +368,64 @@ test("legacy routes remain selected unless both rollout approvals are true", () 
   assert.equal(hasExplicitRebuiltTrainingRollout("true", "false"), false);
   assert.equal(hasExplicitRebuiltTrainingRollout("false", "true"), false);
   assert.equal(hasExplicitRebuiltTrainingRollout("true", "true"), true);
+});
+
+test("historical workout dates use an explicit Malaysia calendar boundary", () => {
+  assert.equal(validateHistoricalOccurrenceDate("2026-10-13", "2026-10-14"), null);
+  assert.match(validateHistoricalOccurrenceDate("2026-10-14", "2026-10-14"), /before today/);
+  assert.match(validateHistoricalOccurrenceDate("2026-10-15", "2026-10-14"), /before today/);
+  assert.match(validateHistoricalOccurrenceDate("14/10/2026", "2026-10-14"), /completed workout date/);
+});
+
+test("historical submission preserves payload shape and rejects unsafe retries before RPC", () => {
+  const base = {
+    trainingSlotId: "11111111-1111-1111-1111-111111111111",
+    occurredOn: "2026-10-13",
+    requestId: "22222222-2222-2222-2222-222222222222",
+    exercises: [{
+      trainingSlotExerciseId: "33333333-3333-3333-3333-333333333333",
+      loggingUnit: "external_load_kg",
+      sets: [{ set_kind: "working", set_number: 1, load_kg: 60, assistance_kg: null, reps: 8, rir_actual: 2, notes: " Logged " }],
+    }],
+  };
+  assert.equal(validateHistoricalWorkoutSubmission(base, "2026-10-14"), null);
+  assert.deepEqual(historicalWorkoutPayload(base), [{ training_slot_exercise_id: base.exercises[0].trainingSlotExerciseId, sets: [{ set_kind: "working", set_number: 1, load_kg: 60, assistance_kg: null, reps: 8, rir_actual: 2, notes: "Logged" }] }]);
+  const fingerprint = historicalSubmissionFingerprint(base);
+  assert.equal(fingerprint, historicalSubmissionFingerprint(structuredClone(base)), "identical retries retain an identical fingerprint");
+  const changed = structuredClone(base); changed.exercises[0].sets[0].reps = 9;
+  assert.notEqual(fingerprint, historicalSubmissionFingerprint(changed), "changed payloads cannot reuse a retry identity");
+  assert.match(validateHistoricalWorkoutSubmission({ ...base, occurredOn: "2026-10-14" }, "2026-10-14"), /before today/);
+  assert.match(validateHistoricalWorkoutSubmission({ ...base, exercises: [{ ...base.exercises[0], sets: [] }] }, "2026-10-14"), /at least one completed set/);
+  assert.match(validateHistoricalWorkoutSubmission({ ...base, exercises: [base.exercises[0], base.exercises[0]] }, "2026-10-14"), /only once/);
+});
+
+test("historical adapter calls only the authenticated RPC and translates known errors", async () => {
+  const compile = async (path) => ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const logic = new URL("../src/lib/historical-workout-logic.mjs", import.meta.url).href;
+  const source = (await compile("../src/lib/training-rebuild-data.ts")).replace('"./historical-workout-logic.mjs"', JSON.stringify(logic));
+  const adapter = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+  const submission = {
+    trainingSlotId: "11111111-1111-1111-1111-111111111111", occurredOn: "2026-10-13", requestId: "22222222-2222-2222-2222-222222222222",
+    exercises: [{ trainingSlotExerciseId: "33333333-3333-3333-3333-333333333333", loggingUnit: "bodyweight", sets: [{ set_kind: "working", set_number: 1, load_kg: null, assistance_kg: null, reps: 8, rir_actual: 2 }] }],
+  };
+  const calls = [];
+  const success = await adapter.recordHistoricalTrainingSession({ rpc: async (name, args) => { calls.push([name, args]); return { data: [{ id: "session", occurred_on: "2026-10-13", completed_at: "2026-10-14T01:00:00Z" }], error: null }; } }, submission, "2026-10-14");
+  assert.deepEqual(success, { data: { id: "session", occurredOn: "2026-10-13", completedAt: "2026-10-14T01:00:00Z" }, error: null });
+  assert.equal(calls[0][0], "record_completed_training_session");
+  assert.equal(calls[0][1].p_request_id, submission.requestId);
+  const duplicate = await adapter.recordHistoricalTrainingSession({ rpc: async () => ({ data: null, error: { message: "A workout already exists for this programme slot and date" } }) }, submission, "2026-10-14");
+  assert.match(duplicate.error.message, /already recorded/);
+});
+
+test("historical route remains behind the dual rollout gate and freezes a pending submission", async () => {
+  const route = await readFile(new URL("../src/app/app/workout/history/page.tsx", import.meta.url), "utf8");
+  const form = await readFile(new URL("../src/components/workout/historical-workout-form.tsx", import.meta.url), "utf8");
+  assert.match(route, /isRebuiltTrainingRolloutEnabled\(\)/);
+  assert.match(route, /if \(!isRebuiltTrainingRolloutEnabled\(\)\) notFound\(\)/);
+  assert.match(route, /localDateKey\("Asia\/Kuala_Lumpur"\)/);
+  assert.match(form, /retry && retry\.fingerprint !== fingerprint/);
+  assert.match(form, /disabled=\{submitting\}/);
+  assert.match(form, /router\.push\(`\/app\/history\/\$\{result\.data\.id\}`\)/);
 });
 
 test("rebuilt mode clearly labels legacy dashboard and progress metrics", async () => {

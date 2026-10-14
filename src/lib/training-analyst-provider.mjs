@@ -35,7 +35,7 @@ export function minimizeAnalystEvidence(evidence) {
     })),
     muscleContribution: evidence.muscles.slice(0, 40).map((muscle) => ({ muscle: muscle.muscle, directSets: muscle.directSets, secondaryCredit: muscle.secondaryCredit })),
     recentActualExerciseHistory: evidence.actualHistory.slice(0, 8).map((session) => ({
-      completedAt: session.completedAt,
+      occurredOn: session.occurredOn,
       exercises: session.exercises.slice(0, 24).map((exercise) => ({ name: exercise.name, workingSets: exercise.workingSets.slice(0, 36).map(compactSet) })),
     })),
     limitations: evidence.limitations.slice(0, 8),

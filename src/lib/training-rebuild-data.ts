@@ -2,6 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
   BodyweightTrendPoint,
   CompletedTrainingSession,
+  HistoricalTrainingSessionResult,
+  HistoricalTrainingSessionSubmission,
   RebuiltTrainingProgram,
   RebuiltTrainingSession,
   RebuiltTrainingSlot,
@@ -14,6 +16,7 @@ import type {
   TrainingSetDraft,
   TrainingSetLog,
 } from "./training-rebuild-types";
+import { historicalWorkoutPayload, validateHistoricalWorkoutSubmission } from "./historical-workout-logic.mjs";
 
 /**
  * The 0010 tables are deliberately kept separate from the legacy generated
@@ -35,6 +38,18 @@ function failure<T>(message: string): RebuiltDataResult<T> {
 
 function databaseFailure<T>(error: { message: string } | null): RebuiltDataResult<T> {
   return failure(error?.message || "The training data could not be loaded.");
+}
+
+function historicalWorkoutFailure<T>(message: string | undefined): RebuiltDataResult<T> {
+  const value = message || "";
+  if (/Authentication required/i.test(value)) return failure("Sign in again before recording a historical workout.");
+  if (/must be dated before today/i.test(value)) return failure("Choose a date before today in Malaysia time.");
+  if (/Training slot is not available/i.test(value)) return failure("That programme workout is no longer available to your account.");
+  if (/already used for a different historical workout/i.test(value)) return failure("This submission changed after it started. Review it and submit it as a new workout.");
+  if (/A workout already exists/i.test(value)) return failure("A workout is already recorded for this programme slot and date.");
+  if (/permitted option|Only one alternative|completed sets/i.test(value)) return failure("Review the selected exercises and completed sets before trying again.");
+  if (/load_kg|assistance|reps|RIR|set/i.test(value)) return failure("One or more set details are not valid for the selected exercise.");
+  return failure("Historical workout could not be saved. Your entries are still available to retry.");
 }
 
 function text(value: unknown) {
@@ -179,6 +194,26 @@ export async function startOrResumeRebuiltSession(
   const row = Array.isArray(data) ? data[0] : data;
   if (!row) return failure("The training session could not be started.");
   return { data: sessionFromRow(asRecord(row)), error: null };
+}
+
+export async function recordHistoricalTrainingSession(
+  client: RebuiltTrainingClient,
+  submission: HistoricalTrainingSessionSubmission,
+  malaysiaToday: string,
+): Promise<RebuiltDataResult<HistoricalTrainingSessionResult>> {
+  const validationError = validateHistoricalWorkoutSubmission(submission, malaysiaToday);
+  if (validationError) return failure(validationError);
+  const { data, error } = await client.rpc("record_completed_training_session", {
+    p_training_slot_id: submission.trainingSlotId,
+    p_occurred_on: submission.occurredOn,
+    p_request_id: submission.requestId,
+    p_exercises: historicalWorkoutPayload(submission),
+  });
+  if (error) return historicalWorkoutFailure(error.message);
+  const row = asRecord(Array.isArray(data) ? data[0] : data);
+  const id = text(row.id); const occurredOn = text(row.occurred_on); const completedAt = text(row.completed_at);
+  if (!id || !occurredOn || !completedAt) return failure("Historical workout could not be confirmed. Keep this form open and retry it.");
+  return { data: { id, occurredOn, completedAt }, error: null };
 }
 
 export async function loadRebuiltSession(

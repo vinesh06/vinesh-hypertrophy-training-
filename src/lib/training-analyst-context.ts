@@ -11,7 +11,7 @@ type SessionExercise = {
   target_sets: number; rep_min: number; rep_max: number; rir_target: number; rest_seconds: number;
   progression_increment_kg: number | null; training_set_logs: WorkingSet[] | null;
 };
-type Session = { id: string; training_slot_id: string; scheduled_for: string; completed_at: string | null; training_session_exercises: SessionExercise[] | null };
+type Session = { id: string; training_slot_id: string; scheduled_for: string; occurred_on: string | null; completed_at: string | null; training_session_exercises: SessionExercise[] | null };
 type MuscleMapping = { exercise_id: string; muscle_name: string; contribution: string; volume_credit: number };
 export type AnalystTarget = ReturnType<typeof recommendProgression> & { exerciseName: string; slotName: string; loggingUnit: string };
 export type AnalystEvidence = {
@@ -23,7 +23,7 @@ export type AnalystEvidence = {
   substitutions: { exerciseName: string; roleKey: string; candidates: { id: string; exerciseName: string; equipment: string[]; targetSets: number; repMin: number; repMax: number; coaching: AnalystTarget }[]; clarification: string | null }[];
   bodyweight: { current: number; previous: number | null; recordedAt: string } | null;
   muscles: { muscle: string; directSets: number; secondaryCredit: number }[];
-  actualHistory: { sessionId: string; completedAt: string; exercises: { exerciseId: string; name: string; selectedOptionId: string; workingSets: WorkingSet[] }[] }[];
+  actualHistory: { sessionId: string; occurredOn: string; exercises: { exerciseId: string; name: string; selectedOptionId: string; workingSets: WorkingSet[] }[] }[];
   limitations: string[];
   legacySummary?: unknown;
 };
@@ -71,19 +71,20 @@ export async function loadAnalystEvidence(
     if (result.error) throw new Error("Training alternatives are unavailable.");
     return { slot, alternatives: result.data };
   }));
-  const sessionSelect = "id, training_slot_id, scheduled_for, completed_at, training_session_exercises(id, exercise_id, training_slot_exercise_id, exercise_name_snapshot, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, training_set_logs(set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))";
+  const sessionSelect = "id, training_slot_id, scheduled_for, occurred_on, completed_at, training_session_exercises(id, exercise_id, training_slot_exercise_id, exercise_name_snapshot, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, training_set_logs(set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))";
   const [completedResult, activeResult, libraryResult, mappingsResult, weekCount] = await Promise.all([
-    client.from("training_sessions").select(sessionSelect).eq("user_id", userId).not("completed_at", "is", null).order("completed_at", { ascending: false }).limit(24)
+    client.from("training_sessions").select(sessionSelect).eq("user_id", userId).not("completed_at", "is", null).order("scheduled_for", { ascending: false }).order("completed_at", { ascending: false }).limit(24)
       .limit(24, { referencedTable: "training_session_exercises" }).limit(36, { referencedTable: "training_session_exercises.training_set_logs" }),
     input.sessionId
       ? client.from("training_sessions").select(sessionSelect).eq("user_id", userId).eq("id", input.sessionId).is("completed_at", null).limit(24, { referencedTable: "training_session_exercises" }).limit(36, { referencedTable: "training_session_exercises.training_set_logs" }).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
     client.from("exercise_library").select("id, logging_unit").limit(200),
     client.from("exercise_library_muscles").select("exercise_id, muscle_name, contribution, volume_credit").limit(400),
-    // Local calendar comparisons below determine the exact week. This wider
-    // UTC interval includes every possible local week boundary without shifts.
-    client.from("training_sessions").select("completed_at").eq("user_id", userId).not("completed_at", "is", null)
-      .gte("completed_at", `${addDaysToDateKey(from, -1)}T00:00:00Z`).lt("completed_at", `${addDaysToDateKey(to, 2)}T00:00:00Z`).limit(200),
+    // scheduled_for is the occurrence-date fallback for existing sessions and
+    // is set equal to occurred_on for new historical sessions. Filter by date,
+    // not by the audit timestamp.
+    client.from("training_sessions").select("scheduled_for, occurred_on, completed_at").eq("user_id", userId).not("completed_at", "is", null)
+      .gte("scheduled_for", from).lte("scheduled_for", to).limit(200),
   ]);
   if (completedResult.error || activeResult.error || libraryResult.error || mappingsResult.error || weekCount.error) throw new Error("Training evidence is unavailable.");
   if (input.sessionId && !activeResult.data) throw new Error("This active workout is unavailable to your account.");
@@ -92,7 +93,8 @@ export async function loadAnalystEvidence(
   const units = new Map((libraryResult.data || []).map((row) => [row.id, row.logging_unit]));
   const allOptions = options.flatMap((plan) => plan.alternatives);
   if (input.exerciseId && !allOptions.some((option) => option.exercise.id === input.exerciseId) && !active?.training_session_exercises?.some((exercise) => exercise.exercise_id === input.exerciseId)) throw new Error("This exercise is not part of your programme.");
-  const history = completed.flatMap((session) => (session.training_session_exercises || []).map((exercise) => ({ exerciseId: exercise.exercise_id, completedAt: session.completed_at!, sets: (exercise.training_set_logs || []).filter((set) => set.set_kind === "working") })));
+  const occurrenceDate = (session: Pick<Session, "occurred_on" | "scheduled_for">) => session.occurred_on || session.scheduled_for;
+  const history = completed.flatMap((session) => (session.training_session_exercises || []).map((exercise) => ({ exerciseId: exercise.exercise_id, occurredOn: occurrenceDate(session), sets: (exercise.training_set_logs || []).filter((set) => set.set_kind === "working") })));
   const weekday = localDayOfWeek(timeZone, now);
   const nextSlot = [...slots].sort((left, right) => ((left.weekday - weekday + 7) % 7) - ((right.weekday - weekday + 7) % 7))[0];
   const selectedPlan = options.find((plan) => plan.slot.id === (active?.training_slot_id || nextSlot?.id));
@@ -111,14 +113,11 @@ export async function loadAnalystEvidence(
     return { exerciseName: option.exercise.displayName, roleKey: option.roleKey, clarification: suggestions.clarification,
       candidates: suggestions.candidates.map((candidate) => ({ id: candidate.id, exerciseName: candidate.exercise.displayName, equipment: candidate.exercise.equipment, targetSets: candidate.targetSets, repMin: candidate.repMin, repMax: candidate.repMax, coaching: coachingFor(candidate, selectedPlan!.slot.name) })) };
   });
-  const weeklyHistory = history.filter((entry) => {
-    const date = localDateKey(timeZone, new Date(entry.completedAt));
-    return date >= from && date <= to;
-  });
+  const weeklyHistory = history.filter((entry) => entry.occurredOn >= from && entry.occurredOn <= to);
   const muscles = summarizeMuscleCredit(weeklyHistory, (mappingsResult.data || []) as MuscleMapping[]);
   return { ...base, program, schedule: slots.map((slot) => ({ weekday: slot.weekday, name: slot.name })),
-    week: { ...base.week, planned: slots.length, completed: (weekCount.data || []).filter((session) => { const date = localDateKey(timeZone, new Date(session.completed_at)); return date >= from && date <= to; }).length },
+    week: { ...base.week, planned: slots.length, completed: (weekCount.data || []).filter((session) => { const date = session.occurred_on || session.scheduled_for; return date >= from && date <= to; }).length },
     targets, substitutions, muscles,
-    actualHistory: completed.slice(0, 8).map((session) => ({ sessionId: session.id, completedAt: session.completed_at!, exercises: (session.training_session_exercises || []).map((exercise) => ({ exerciseId: exercise.exercise_id, name: exercise.exercise_name_snapshot, selectedOptionId: exercise.training_slot_exercise_id, workingSets: (exercise.training_set_logs || []).filter((set) => set.set_kind === "working") })) })),
+    actualHistory: completed.slice(0, 8).map((session) => ({ sessionId: session.id, occurredOn: occurrenceDate(session), exercises: (session.training_session_exercises || []).map((exercise) => ({ exerciseId: exercise.exercise_id, name: exercise.exercise_name_snapshot, selectedOptionId: exercise.training_slot_exercise_id, workingSets: (exercise.training_set_logs || []).filter((set) => set.set_kind === "working") })) })),
     limitations: ["History and muscle credit sample: latest 24 completed sessions, up to 24 exercises and 36 logged sets per exercise. Incomplete samples cannot establish a plateau.", "Weekly completion sample capped at 200 sessions; direct/secondary muscle credit comes from this completed-session sample.", "No original-prescription snapshot, substitution reason or saved preference exists. Actual exercise is known; original selection cannot be reconstructed reliably.", "No weighted pull-ups; seated calf raise equipment is unavailable. Do not suggest either.", "Loads are exercise-specific; machine and free-weight numbers are not interchangeable.", "No measured technique, fatigue, recovery or equipment increments beyond configured prescription."] };
 }
