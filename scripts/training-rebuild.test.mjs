@@ -446,6 +446,22 @@ test("rebuilt mode clearly labels legacy dashboard and progress metrics", async 
   assert.match(progress, /: \(\s*<div className="grid gap-5 lg:grid-cols-2">\{sharedBodyweight\}\{legacyTrainingMetrics\}/);
 });
 
+test("rebuilt dashboard completion source contract uses the chronology-aware completed-sessions RPC", async () => {
+  const dashboard = await readFile(new URL("../src/app/app/page.tsx", import.meta.url), "utf8");
+  const proposal = await readFile(new URL("../supabase/proposals/0012_historical_training_sessions.sql", import.meta.url), "utf8");
+
+  assert.match(dashboard, /supabase\.rpc\("training_completed_sessions", \{\s*p_from: weekStart,\s*p_to: weekEnd,\s*\}\)/);
+  assert.doesNotMatch(dashboard, /\.gte\("scheduled_for", weekStart\)/);
+  assert.match(dashboard, /const rebuiltWeeklySessions = \(rebuiltWeeklySessionsResult\.data \|\| \[\]\) as RebuiltSession\[\];/);
+  assert.match(dashboard, /rebuiltWeeklySessionsResult\.error \|\|\s*rebuiltActiveSessionResult\.error \|\|\s*rebuiltVolumeResult\.error/);
+  assert.match(dashboard, /item\.training_slot_id === slot\.id && item\.scheduled_for === scheduledFor/);
+  assert.match(dashboard, /calendarPosition\(weekday\) < calendarPosition\(localDay\)\s*\? "missed"\s*:\s*"scheduled"/);
+  assert.match(proposal, /select session\.id, session\.training_slot_id, session\.completed_at, coalesce\(session\.occurred_on, session\.scheduled_for\) as scheduled_for/);
+  assert.match(proposal, /where session\.user_id = auth\.uid\(\) and session\.completed_at is not null/);
+  assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\) >= p_from::date/);
+  assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\) < p_to::date/);
+});
+
 test("legacy completion state uses the local calendar week, not a reused programme week number", () => {
   const state = legacySessionsForCalendarWeek({
     activeSessions: [{ id: "active", workout_day_id: "lower-a", started_at: "2026-10-12T09:00:00Z", completed_at: null }],

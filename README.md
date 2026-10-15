@@ -47,6 +47,15 @@ The legacy system stores programme exercises directly against workout days. The 
 - `training_programs`, `training_program_slots`, and `training_slot_exercises`
 - `training_sessions`, `training_session_exercises`, and `training_set_logs`
 
+Historical rebuilt sessions recorded through the approved `0012` artifact use
+`occurred_on` as their actual workout date, while `completed_at` remains the
+audit timestamp and `scheduled_for` remains the fallback for pre-historical
+live rows. Rebuilt dashboard completion, history, Analyst chronology, muscle
+volume, progress counts, and calendar completion all use the
+`coalesce(occurred_on, scheduled_for)` date exposed by the authenticated
+`training_completed_sessions` RPC. This prevents a past workout saved today
+from being counted as a completion today or shown as missed on its actual date.
+
 RLS protects user-owned programme/session data. The catalogue is readable by authenticated users. Rebuilt RPCs validate ownership and are callable by `authenticated`, not `anon`; internal trigger functions are not directly granted to application roles.
 
 ## Local setup

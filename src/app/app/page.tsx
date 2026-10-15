@@ -103,11 +103,14 @@ export default async function AppHomePage() {
     : null;
   const [rebuiltWeeklySessionsResult, rebuiltActiveSessionResult, rebuiltVolumeResult] = rebuiltProgram
     ? await Promise.all([
-        supabase
-          .from("training_sessions")
-          .select("training_slot_id, scheduled_for, completed_at")
-          .gte("scheduled_for", weekStart)
-          .lte("scheduled_for", weekLastDay),
+        // The RPC aliases coalesce(occurred_on, scheduled_for) as
+        // scheduled_for. That keeps the calendar on the actual workout date
+        // for historical entries while retaining the legacy fallback for live
+        // sessions created before occurred_on existed.
+        supabase.rpc("training_completed_sessions", {
+          p_from: weekStart,
+          p_to: weekEnd,
+        }),
         rebuiltTodaySlot
           ? supabase
               .from("training_sessions")
