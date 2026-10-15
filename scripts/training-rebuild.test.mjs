@@ -4,16 +4,19 @@ import { readFile } from "node:fs/promises";
 import ts from "typescript";
 import {
   applyTrainingAlternative,
+  buildRebuiltWeeklyCompletionState,
   buildRebuiltTrainingWeek,
   formatTrainingSet,
   isWorkingPrescriptionComplete,
   partitionTrainingSets,
   pickSlotAlternative,
   resolveScheduledTrainingSlot,
+  rebuiltPrimaryExternalLoadVolume,
   validateSubstitutionConfirmation,
   validateTrainingSetDraft,
 } from "../src/lib/training-rebuild-logic.mjs";
 import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
+import { rebuiltMuscleWeekRows, rebuiltMuscleWeekStarts, rebuiltMuscleWeekWindow } from "../src/lib/rebuilt-muscle-progress-logic.mjs";
 import { historicalSubmissionFingerprint, historicalWorkoutPayload, validateHistoricalOccurrenceDate, validateHistoricalWorkoutSubmission } from "../src/lib/historical-workout-logic.mjs";
 import {
   isLegacyWorkoutDayComplete,
@@ -191,6 +194,39 @@ test("muscle credit excludes warmups and keeps direct/secondary contribution sep
   assert.deepEqual(summarizeMuscleCredit([], mappings), []);
 });
 
+test("rebuilt muscle weeks derive from persisted actual workout dates across history", async () => {
+  assert.deepEqual(rebuiltMuscleWeekWindow("2026-10-12"), { weekStart: "2026-10-12", from: "2026-10-12", to: "2026-10-18" });
+  assert.deepEqual(rebuiltMuscleWeekStarts("2026-10-12", [
+    { scheduled_for: "2026-10-14" },
+    { scheduled_for: "2026-08-11" },
+    { scheduled_for: "2026-10-13" },
+    { scheduled_for: "invalid" },
+  ]), ["2026-10-12", "2026-08-10"]);
+  const proposal = await readFile(new URL("../supabase/proposals/0012_historical_training_sessions.sql", import.meta.url), "utf8");
+  assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\) >= p_from/);
+  assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\) <= p_to/);
+});
+
+test("rebuilt muscle rows exclude invalid input and preserve direct and secondary credit without legacy merging", async () => {
+  assert.deepEqual(rebuiltMuscleWeekRows("2026-10-05", [
+    { muscle_name: "Chest", contribution: "primary", working_sets: 3, credited_sets: 3, external_load_volume: 1800, completed_sessions: 1 },
+    { muscle_name: "Chest", contribution: "secondary", working_sets: 3, credited_sets: 1.5, external_load_volume: 1800, completed_sessions: 1 },
+    { muscle_name: "", contribution: "primary", working_sets: 99, credited_sets: 99, external_load_volume: 99, completed_sessions: 99 },
+  ]), [
+    { weekStart: "2026-10-05", muscleName: "Chest", contribution: "primary", workingSets: 3, creditedSets: 3, externalLoadVolume: 1800, completedSessions: 1 },
+    { weekStart: "2026-10-05", muscleName: "Chest", contribution: "secondary", workingSets: 3, creditedSets: 1.5, externalLoadVolume: 1800, completedSessions: 1 },
+  ]);
+  const page = await readFile(new URL("../src/app/app/muscles/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /isRebuiltTrainingRolloutEnabled\(\)/);
+  assert.match(page, /supabase\.rpc\("training_muscle_volume"/);
+  assert.match(page, /supabase\.rpc\("training_completed_sessions", \{ p_from: null, p_to: null \}\)/);
+  assert.match(page, /LEGACY PROGRAMME/);
+  assert.match(page, /REBUILT PROGRAMME/);
+  assert.doesNotMatch(page, /weeklyRows=.*rebuiltRows/);
+  const proposal = await readFile(new URL("../supabase/proposals/0012_historical_training_sessions.sql", import.meta.url), "utf8");
+  assert.match(proposal, /set_log\.set_kind = 'working'/);
+});
+
 // Transpile only in memory to exercise the real TS read adapter with synthetic
 // queries. Removing server-only here is test setup, not a production change.
 async function mockedEvidenceLoader() {
@@ -363,6 +399,76 @@ test("the full rebuilt week renders persisted slots and honest rest days", () =>
   );
 });
 
+test("rebuilt dashboard assigns completed sessions to actual week dates without completing original rescheduled slots", () => {
+  const slots = [
+    { id: "upper-a", weekday: 1, name: "Upper A" },
+    { id: "lower-a", weekday: 2, name: "Lower A + Abs" },
+    { id: "upper-b", weekday: 4, name: "Upper B" },
+    { id: "lower-b", weekday: 6, name: "Lower B + Arms + Forearms" },
+  ];
+  const state = buildRebuiltWeeklyCompletionState({
+    slots,
+    weekStart: "2026-10-12",
+    currentWeekday: 4,
+    sessions: [
+      { session_id: "monday-slot-done-tuesday", training_slot_id: "upper-a", scheduled_for: "2026-10-13", completed_at: "2026-10-13T10:00:00Z" },
+      { session_id: "tuesday-slot-done-wednesday", training_slot_id: "lower-a", scheduled_for: "2026-10-14", completed_at: "2026-10-14T10:00:00Z" },
+      { session_id: "tuesday-slot-done-wednesday", training_slot_id: "lower-a", scheduled_for: "2026-10-14", completed_at: "2026-10-14T10:00:00Z" },
+      { session_id: "same-slot-last-week", training_slot_id: "upper-a", scheduled_for: "2026-10-05", completed_at: "2026-10-05T10:00:00Z" },
+      { session_id: "next-week", training_slot_id: "upper-b", scheduled_for: "2026-10-22", completed_at: "2026-10-22T10:00:00Z" },
+      { session_id: "other-programme", training_slot_id: "old-slot", scheduled_for: "2026-10-13", completed_at: "2026-10-13T10:00:00Z" },
+    ],
+  });
+  assert.equal(state.completedSessions, 2, "duplicate RPC rows cannot inflate completed workouts");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 1)?.status, "missed", "a Monday slot performed Tuesday is not falsely marked as a scheduled Monday completion");
+  assert.deepEqual(state.workouts.find((workout) => workout.dayOfWeek === 2)?.rescheduledNames, ["Upper A"], "the Tuesday actual date acknowledges the Monday slot");
+  assert.deepEqual(state.workouts.find((workout) => workout.dayOfWeek === 3)?.rescheduledNames, ["Lower A + Abs"], "the Wednesday actual date acknowledges the Tuesday slot");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 2)?.status, "rescheduled");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 3)?.status, "rescheduled");
+});
+
+test("rebuilt dashboard does not duplicate an edited session and retains exact-date completions", () => {
+  const slots = [
+    { id: "upper-a", weekday: 1, name: "Upper A" },
+    { id: "lower-a", weekday: 2, name: "Lower A + Abs" },
+  ];
+  const state = buildRebuiltWeeklyCompletionState({
+    slots,
+    weekStart: "2026-11-02",
+    currentWeekday: 4,
+    sessions: [
+      { session_id: "edited-session", training_slot_id: "upper-a", scheduled_for: "2026-11-02", completed_at: "2026-11-02T10:00:00Z" },
+      { session_id: "edited-session", training_slot_id: "upper-a", scheduled_for: "2026-11-02", completed_at: "2026-11-02T12:00:00Z" },
+      { session_id: "rescheduled-lower", training_slot_id: "lower-a", scheduled_for: "2026-11-05", completed_at: "2026-11-05T12:00:00Z" },
+    ],
+  });
+  assert.equal(state.completedSessions, 2);
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 1)?.status, "completed");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 2)?.status, "missed");
+  assert.deepEqual(state.workouts.find((workout) => workout.dayOfWeek === 4)?.rescheduledNames, ["Lower A + Abs"]);
+});
+
+test("rebuilt dashboard volume counts primary mappings only", () => {
+  assert.equal(rebuiltPrimaryExternalLoadVolume([
+    { contribution: "primary", external_load_volume: 1200 },
+    { contribution: "secondary", external_load_volume: 1200 },
+    { contribution: "primary", external_load_volume: "800" },
+    { contribution: "secondary", external_load_volume: 400 },
+  ]), 2000);
+});
+
+test("rebuilt analytics read current persisted working-set data without legacy merging or duplicate set identities", async () => {
+  const progress = await readFile(new URL("../src/app/app/progress/page.tsx", import.meta.url), "utf8");
+  const foundation = await readFile(new URL("../supabase/migrations/0010_training_rebuild_foundation.sql", import.meta.url), "utf8");
+  const historicalProposal = await readFile(new URL("../supabase/proposals/0012_historical_training_sessions.sql", import.meta.url), "utf8");
+  assert.match(progress, /supabase\.rpc\("training_personal_records"/);
+  assert.match(progress, /supabase\.rpc\("training_muscle_volume", \{ p_from: null, p_to: null \}\)/);
+  assert.match(progress, /supabase\.rpc\("training_completed_sessions", \{ p_from: null, p_to: null \}\)/);
+  assert.match(foundation, /constraint training_set_logs_one_set_per_kind unique \(training_session_exercise_id, set_kind, set_number\)/);
+  assert.match(historicalProposal, /coalesce\(session\.occurred_on, session\.scheduled_for\)/);
+  assert.match(historicalProposal, /set_log\.set_kind = 'working'/);
+});
+
 test("legacy routes remain selected unless both rollout approvals are true", () => {
   assert.equal(hasExplicitRebuiltTrainingRollout(undefined, undefined), false);
   assert.equal(hasExplicitRebuiltTrainingRollout("true", undefined), false);
@@ -443,6 +549,9 @@ test("rebuilt mode clearly labels legacy dashboard and progress metrics", async 
   assert.match(progress, /LEGACY PROGRAMME/);
   assert.match(progress, /REBUILT PROGRAMME/);
   assert.match(progress, /rebuiltEnabled \? \(/);
+  assert.match(progress, /const rebuiltFailure =/);
+  assert.match(progress, /Rebuilt progress is temporarily unavailable/);
+  assert.match(progress, /\[rebuilt-progress\]/);
   assert.match(progress, /: \(\s*<div className="grid gap-5 lg:grid-cols-2">\{sharedBodyweight\}\{legacyTrainingMetrics\}/);
 });
 
@@ -454,8 +563,9 @@ test("rebuilt dashboard completion source contract uses the chronology-aware com
   assert.doesNotMatch(dashboard, /\.gte\("scheduled_for", weekStart\)/);
   assert.match(dashboard, /const rebuiltWeeklySessions = \(rebuiltWeeklySessionsResult\.data \|\| \[\]\) as RebuiltSession\[\];/);
   assert.match(dashboard, /rebuiltWeeklySessionsResult\.error \|\|\s*rebuiltActiveSessionResult\.error \|\|\s*rebuiltVolumeResult\.error/);
-  assert.match(dashboard, /item\.training_slot_id === slot\.id && item\.scheduled_for === scheduledFor/);
-  assert.match(dashboard, /calendarPosition\(weekday\) < calendarPosition\(localDay\)\s*\? "missed"\s*:\s*"scheduled"/);
+  assert.match(dashboard, /buildRebuiltWeeklyCompletionState\(\{/);
+  assert.match(dashboard, /rebuiltCompletionState\.completedSessions/);
+  assert.match(dashboard, /rebuiltPrimaryExternalLoadVolume/);
   assert.match(proposal, /select session\.id, session\.training_slot_id, session\.completed_at, coalesce\(session\.occurred_on, session\.scheduled_for\) as scheduled_for/);
   assert.match(proposal, /where session\.user_id = auth\.uid\(\) and session\.completed_at is not null/);
   assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\) >= p_from::date/);

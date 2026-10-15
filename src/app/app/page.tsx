@@ -24,7 +24,7 @@ import {
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
 import { loadActiveRebuiltProgram } from "@/lib/training-rebuild-data";
-import { buildRebuiltTrainingWeek, resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
+import { buildRebuiltWeeklyCompletionState, rebuiltPrimaryExternalLoadVolume, resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
 type WorkoutDay = {
   id: string;
   day_of_week: number;
@@ -47,6 +47,7 @@ type MuscleSession = {
   logged_volume: number;
 };
 type RebuiltSession = {
+  session_id: string;
   training_slot_id: string;
   scheduled_for: string;
   completed_at: string | null;
@@ -294,45 +295,17 @@ export default async function AppHomePage() {
       (session) => session.completed_at,
     ),
   );
-  const rebuiltWeek = rebuiltProgram
-    ? buildRebuiltTrainingWeek(rebuiltProgram.slots)
-    : [];
   const rebuiltWeeklySessions = (rebuiltWeeklySessionsResult.data || []) as RebuiltSession[];
-  const rebuiltWeekWorkouts: WeeklyWorkout[] = rebuiltWeek.map(
-    ({ weekday, label, slot }) => {
-      if (!slot) {
-        return {
-          id: `rebuilt-rest-${weekday}`,
-          dayOfWeek: weekday,
-          name: `${label} — Rest`,
-          status: "rest",
-        };
-      }
-      const scheduledFor = addDaysToDateKey(
+  const rebuiltCompletionState = rebuiltProgram
+    ? buildRebuiltWeeklyCompletionState({
+        slots: rebuiltProgram.slots,
+        sessions: rebuiltWeeklySessions,
         weekStart,
-        calendarPosition(weekday),
-      );
-      const session = rebuiltWeeklySessions.find(
-        (item) =>
-          item.training_slot_id === slot.id && item.scheduled_for === scheduledFor,
-      );
-      if (session?.completed_at) {
-        return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "completed" };
-      }
-      if (slot.id === rebuiltTodaySlot?.id && rebuiltActiveSessionResult.data) {
-        return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "in-progress" };
-      }
-      return {
-        id: slot.id,
-        dayOfWeek: weekday,
-        name: slot.name,
-        status:
-          calendarPosition(weekday) < calendarPosition(localDay)
-            ? "missed"
-            : "scheduled",
-      };
-    },
-  );
+        currentWeekday: localDay,
+        activeSlotId: rebuiltActiveSessionResult.data ? rebuiltTodaySlot?.id : null,
+      })
+    : { workouts: [], completedSessions: 0 };
+  const rebuiltWeekWorkouts = rebuiltCompletionState.workouts as WeeklyWorkout[];
   const rebuiltDirectSets = Object.values(
     ((rebuiltVolumeResult.data || []) as RebuiltVolume[])
       .filter((row) => row.contribution === "primary")
@@ -349,9 +322,8 @@ export default async function AppHomePage() {
         {},
       ),
   ).sort((left, right) => right.directSets - left.directSets || left.name.localeCompare(right.name));
-  const rebuiltLoggedVolume = ((rebuiltVolumeResult.data || []) as RebuiltVolume[]).reduce(
-    (total, row) => total + Number(row.external_load_volume),
-    0,
+  const rebuiltLoggedVolume = rebuiltPrimaryExternalLoadVolume(
+    (rebuiltVolumeResult.data || []) as RebuiltVolume[],
   );
   const rebuiltOverviewUnavailable = Boolean(
     rebuiltProgram &&
@@ -359,9 +331,7 @@ export default async function AppHomePage() {
         rebuiltActiveSessionResult.error ||
         rebuiltVolumeResult.error),
   );
-  const rebuiltCompletedWorkouts = rebuiltWeekWorkouts.filter(
-    (workout) => workout.status === "completed",
-  ).length;
+  const rebuiltCompletedWorkouts = rebuiltCompletionState.completedSessions;
   const rebuiltHasMissedWorkout = rebuiltWeekWorkouts.some(
     (workout) => workout.status === "missed",
   );

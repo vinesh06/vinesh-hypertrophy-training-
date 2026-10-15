@@ -56,3 +56,25 @@ user's completed sessions and aliases `coalesce(occurred_on, scheduled_for)`
 as its calendar date. That makes dashboard missed/completed status use the
 same actual-date rule as rebuilt history, Analyst evidence, weekly volume, and
 progress counts; `completed_at` is never used as the workout's calendar date.
+
+## Rebuilt muscle progress
+
+When the dual rebuilt-training rollout is enabled, `/app/muscles` retains its
+legacy analytics as a separately labelled section and adds a rebuilt-only
+weekly section. It derives available Monday--Sunday buckets from the
+authenticated athlete's persisted completed-session chronology, then loads the
+selected bucket through `training_muscle_volume`; it does not silently discard
+older training behind a fixed recent-week window. That RPC counts only
+completed working sets and uses `coalesce(occurred_on, scheduled_for)`;
+warm-ups and the completion audit timestamp cannot affect chronological muscle
+volume. Primary/direct and secondary credited sets remain separate. No legacy
+rows are copied or combined with rebuilt rows.
+
+The rebuilt dashboard similarly treats a completed session as belonging to its
+actual calendar date. If that date differs from the persisted slot weekday, it
+is displayed as rescheduled rather than completing an unrelated planned slot;
+unique session IDs prevent the weekly total from being inflated. Dashboard
+external-load volume uses primary mappings only, matching its direct-set
+summary. Rebuilt Progress preserves genuine empty results, but presents a safe
+unavailable state when its active-programme or analytics reads fail; server
+diagnostics name only the failed query in development.

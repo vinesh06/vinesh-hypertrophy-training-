@@ -86,6 +86,89 @@ export function buildRebuiltTrainingWeek(slots) {
   }));
 }
 
+function dateForWeekday(weekStart, weekday) {
+  const date = new Date(`${weekStart}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + ((weekday + 6) % 7));
+  return date.toISOString().slice(0, 10);
+}
+
+function weekdayForDate(dateKey) {
+  return new Date(`${dateKey}T00:00:00Z`).getUTCDay();
+}
+
+function isDateInMondayWeek(dateKey, weekStart) {
+  const weekEnd = new Date(`${weekStart}T00:00:00Z`);
+  weekEnd.setUTCDate(weekEnd.getUTCDate() + 7);
+  const date = new Date(`${dateKey}T00:00:00Z`);
+  return date >= new Date(`${weekStart}T00:00:00Z`) && date < weekEnd;
+}
+
+/**
+ * A completed session belongs to its actual recorded calendar date. A session
+ * done on a different weekday than its programme slot is acknowledged as a
+ * reschedule; it never completes the unrelated slot that happened to be
+ * planned on that actual date. Session IDs are de-duplicated defensively.
+ */
+export function buildRebuiltWeeklyCompletionState({ slots, sessions, weekStart, currentWeekday, activeSlotId = null }) {
+  const slotsById = new Map(slots.map((slot) => [slot.id, slot]));
+  const completed = new Map();
+  for (const session of sessions || []) {
+    if (!session?.session_id || !session?.training_slot_id || !session?.scheduled_for || !session?.completed_at) continue;
+    if (!slotsById.has(session.training_slot_id)) continue;
+    // The RPC is already range-bounded, but keep the presentation layer
+    // honest if it is ever called with a broader or cached response.
+    if (!isDateInMondayWeek(session.scheduled_for, weekStart)) continue;
+    completed.set(session.session_id, session);
+  }
+
+  const exactSlotIds = new Set();
+  const rescheduledNamesByWeekday = new Map();
+  for (const session of completed.values()) {
+    const slot = slotsById.get(session.training_slot_id);
+    const actualWeekday = weekdayForDate(session.scheduled_for);
+    if (actualWeekday === slot.weekday && session.scheduled_for === dateForWeekday(weekStart, slot.weekday)) {
+      exactSlotIds.add(slot.id);
+      continue;
+    }
+    rescheduledNamesByWeekday.set(actualWeekday, [
+      ...(rescheduledNamesByWeekday.get(actualWeekday) || []),
+      slot.name,
+    ]);
+  }
+
+  return {
+    completedSessions: completed.size,
+    workouts: buildRebuiltTrainingWeek(slots).map(({ weekday, label, slot }) => {
+      const rescheduledNames = rescheduledNamesByWeekday.get(weekday);
+      if (!slot) {
+        return {
+          id: `rebuilt-rest-${weekday}`,
+          dayOfWeek: weekday,
+          name: `${label} — Rest`,
+          status: rescheduledNames?.length ? "rescheduled" : "rest",
+          rescheduledNames,
+        };
+      }
+      if (exactSlotIds.has(slot.id)) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "completed", rescheduledNames };
+      if (rescheduledNames?.length) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "rescheduled", rescheduledNames };
+      if (slot.id === activeSlotId) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "in-progress" };
+      return {
+        id: slot.id,
+        dayOfWeek: weekday,
+        name: slot.name,
+        status: ((weekday + 6) % 7) < ((currentWeekday + 6) % 7) ? "missed" : "scheduled",
+      };
+    }),
+  };
+}
+
+export function rebuiltPrimaryExternalLoadVolume(rows) {
+  return (rows || []).filter((row) => row.contribution === "primary").reduce(
+    (total, row) => total + (Number.isFinite(Number(row.external_load_volume)) ? Number(row.external_load_volume) : 0),
+    0,
+  );
+}
+
 /**
  * Keep the programme role and prescription intact while recording the
  * alternative actually performed for this session. The database trigger is
