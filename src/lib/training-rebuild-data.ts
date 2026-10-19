@@ -15,8 +15,10 @@ import type {
   TrainingSessionExercise,
   TrainingSetDraft,
   TrainingSetLog,
+  TrainingWorkingSetPrescription,
 } from "./training-rebuild-types";
 import { historicalWorkoutPayload, validateHistoricalWorkoutSubmission } from "./historical-workout-logic.mjs";
+import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, classifyV2ProgrammeSelection } from "./training-rebuild-logic.mjs";
 
 /**
  * The 0010 tables are deliberately kept separate from the legacy generated
@@ -29,6 +31,13 @@ export type RebuiltTrainingClient = SupabaseClient;
 export type RebuiltDataResult<T> =
   | { data: T; error: null }
   | { data: null; error: Error };
+
+export type V2ProgrammeSelection =
+  | { kind: "active"; program: RebuiltTrainingProgram; slots: RebuiltTrainingSlot[] }
+  | { kind: "not_installed" }
+  | { kind: "other_active"; programmeName: string }
+  | { kind: "inactive"; programmeName: string }
+  | { kind: "invalid"; programmeName: string };
 
 type RawRecord = Record<string, unknown>;
 
@@ -80,6 +89,38 @@ function asRecord(value: unknown): RawRecord {
   return value && typeof value === "object" ? value as RawRecord : {};
 }
 
+function workingSetPrescriptions(value: unknown): TrainingWorkingSetPrescription[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const row = asRecord(item);
+    const setNumber = number(row.setNumber ?? row.set_number);
+    const technicalFailure = row.technicalFailure === true || row.technical_failure === true;
+    const repMin = nullableNumber(row.repMin ?? row.rep_min);
+    const repMax = nullableNumber(row.repMax ?? row.rep_max);
+    const rirMin = nullableNumber(row.rirMin ?? row.rir_min ?? row.rirTarget ?? row.rir_target);
+    const rirMax = nullableNumber(row.rirMax ?? row.rir_max ?? row.rirTarget ?? row.rir_target);
+    const restMinSeconds = nullableNumber(row.restMinSeconds ?? row.rest_min_seconds ?? row.restSeconds ?? row.rest_seconds);
+    const restMaxSeconds = nullableNumber(row.restMaxSeconds ?? row.rest_max_seconds ?? row.restSeconds ?? row.rest_seconds);
+    if (!setNumber || (technicalFailure ? repMin !== null || repMax !== null || rirMin !== null || rirMax !== null : repMin === null || repMax === null || repMin < 1 || repMax < repMin || rirMin === null || rirMax === null || rirMin < 0 || rirMax < rirMin) || (restMinSeconds === null) !== (restMaxSeconds === null) || (restMinSeconds !== null && (restMinSeconds < 30 || restMaxSeconds! < restMinSeconds))) return [];
+    return [{
+      setNumber,
+      repMin,
+      repMax,
+      rirMin,
+      rirMax,
+      restMinSeconds,
+      restMaxSeconds,
+      technicalFailure,
+      loadInstruction: nullableText(row.loadInstruction ?? row.load_instruction),
+      techniqueInstruction: nullableText(row.techniqueInstruction ?? row.technique_instruction),
+    }];
+  }).sort((left, right) => left.setNumber - right.setNumber);
+}
+
+function textList(value: unknown) {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
 function sessionFromRow(row: RawRecord): RebuiltTrainingSession {
   return {
     id: text(row.id),
@@ -100,6 +141,7 @@ function setFromRow(row: RawRecord): TrainingSetLog {
     assistance_kg: nullableNumber(row.assistance_kg),
     reps: number(row.reps),
     rir_actual: nullableNumber(row.rir_actual),
+    notes: nullableText(row.notes),
   };
 }
 
@@ -116,6 +158,9 @@ function alternativeFromRow(row: RawRecord): TrainingAlternative {
     rirTarget: number(row.rir_target),
     restSeconds: number(row.rest_seconds),
     progressionIncrementKg: nullableNumber(row.progression_increment_kg),
+    prescriptionLabel: nullableText(row.prescription_label),
+    executionCue: nullableText(row.execution_cue),
+    workingSetPrescriptions: workingSetPrescriptions(row.working_set_prescriptions),
     exercise: {
       id: text(row.exercise_id),
       displayName: text(exercise.display_name),
@@ -126,18 +171,37 @@ function alternativeFromRow(row: RawRecord): TrainingAlternative {
   };
 }
 
-export async function loadActiveRebuiltProgram(
+export async function loadV2RebuiltProgram(
   client: RebuiltTrainingClient,
-): Promise<RebuiltDataResult<{ program: RebuiltTrainingProgram; slots: RebuiltTrainingSlot[] }>> {
-  const { data: programRow, error: programError } = await client
+): Promise<RebuiltDataResult<V2ProgrammeSelection>> {
+  const { data: v2Rows, error: programError } = await client
     .from("training_programs")
-    .select("id, name, start_date")
-    .eq("is_active", true)
-    .maybeSingle();
+    .select("id, name, start_date, is_active, programme_guidance")
+    .eq("name", VINESH_HYPERTROPHY_V2_PROGRAMME_NAME)
+    .limit(2);
   if (programError) return databaseFailure(programError);
-  if (!programRow) return failure("No active rebuilt programme is installed.");
+  const programmeRows = (v2Rows || []) as RawRecord[];
+  if (programmeRows.length > 1) return { data: { kind: "invalid", programmeName: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME }, error: null };
+  if (!programmeRows.length) {
+    const { data: otherRows, error: otherError } = await client
+      .from("training_programs")
+      .select("name")
+      .eq("is_active", true)
+      .neq("name", VINESH_HYPERTROPHY_V2_PROGRAMME_NAME)
+      .limit(1);
+    if (otherError) return databaseFailure(otherError);
+    const otherProgramRow = (otherRows || [])[0];
+    const selection = classifyV2ProgrammeSelection({
+      programme: null,
+      otherActiveProgramme: otherProgramRow ? asRecord(otherProgramRow) : null,
+    });
+    return { data: selection, error: null };
+  }
 
-  const program = asRecord(programRow);
+  const program = programmeRows[0];
+  if (!Boolean(program.is_active)) {
+    return { data: { kind: "inactive", programmeName: text(program.name) || VINESH_HYPERTROPHY_V2_PROGRAMME_NAME }, error: null };
+  }
   const { data: slotRows, error: slotError } = await client
     .from("training_program_slots")
     .select("id, program_id, weekday, name, training_intent, order_index")
@@ -146,20 +210,30 @@ export async function loadActiveRebuiltProgram(
     .order("order_index");
   if (slotError) return databaseFailure(slotError);
 
-  return {
-    data: {
-      program: { id: text(program.id), name: text(program.name), startDate: text(program.start_date) },
-      slots: ((slotRows || []) as RawRecord[]).map((slot) => ({
-        id: text(slot.id),
-        programId: text(slot.program_id),
-        weekday: number(slot.weekday),
-        name: text(slot.name),
-        trainingIntent: text(slot.training_intent),
-        orderIndex: number(slot.order_index),
-      })),
-    },
-    error: null,
-  };
+  const slots: RebuiltTrainingSlot[] = ((slotRows || []) as RawRecord[]).map((slot) => ({
+    id: text(slot.id),
+    programId: text(slot.program_id),
+    weekday: number(slot.weekday),
+    name: text(slot.name),
+    trainingIntent: text(slot.training_intent),
+    orderIndex: number(slot.order_index),
+  }));
+  const selection = classifyV2ProgrammeSelection({
+    programme: { name: text(program.name), isActive: true },
+    otherActiveProgramme: null,
+    slots,
+  });
+  if (selection.kind !== "active") return { data: selection, error: null };
+  return { data: { kind: "active", program: { id: text(program.id), name: text(program.name), startDate: text(program.start_date), programmeGuidance: textList(program.programme_guidance) }, slots }, error: null };
+}
+
+export function v2ProgrammeSelectionMessage(selection: Exclude<V2ProgrammeSelection, { kind: "active" }>) {
+  switch (selection.kind) {
+    case "not_installed": return "V2 is not installed for this account.";
+    case "other_active": return `${selection.programmeName} is active. It will not be presented as V2 or replaced automatically.`;
+    case "inactive": return "V2 is installed but inactive. It will not be reinstalled or activated automatically.";
+    case "invalid": return "V2 is installed but its required five-day schedule is invalid. No workout can be started.";
+  }
 }
 
 export async function loadSlotAlternatives(
@@ -168,7 +242,7 @@ export async function loadSlotAlternatives(
 ): Promise<RebuiltDataResult<TrainingAlternative[]>> {
   const { data, error } = await client
     .from("training_slot_exercises")
-    .select("id, role_key, is_default, exercise_id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, exercise_library(id, display_name, description, logging_unit, equipment)")
+    .select("id, role_key, is_default, exercise_id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions, exercise_library(id, display_name, description, logging_unit, equipment)")
     .eq("training_slot_id", trainingSlotId)
     .order("order_index")
     .order("is_default", { ascending: false });
@@ -230,7 +304,7 @@ export async function loadRebuiltSession(
 
   const { data: exerciseRows, error: exerciseError } = await client
     .from("training_session_exercises")
-    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, exercise_library!exercise_id(logging_unit)")
+    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions, exercise_library!exercise_id(logging_unit)")
     .eq("training_session_id", sessionId)
     .order("order_index");
   if (exerciseError) return databaseFailure(exerciseError);
@@ -263,6 +337,9 @@ export async function loadRebuiltSession(
         rirTarget: number(row.rir_target),
         restSeconds: number(row.rest_seconds),
         progressionIncrementKg: nullableNumber(row.progression_increment_kg),
+        prescriptionLabel: nullableText(row.prescription_label),
+        executionCue: nullableText(row.execution_cue),
+        workingSetPrescriptions: workingSetPrescriptions(row.working_set_prescriptions),
         alternatives: alternativesByRole.get(roleKey) || [],
       };
     });
@@ -274,7 +351,7 @@ export async function loadRebuiltSession(
   if (!ids.length) return { data: { session: sessionFromRow(asRecord(sessionRow)), exercises, logs: [] }, error: null };
   const { data: logRows, error: logError } = await client
     .from("training_set_logs")
-    .select("id, training_session_exercise_id, set_kind, set_number, load_kg, assistance_kg, reps, rir_actual")
+    .select("id, training_session_exercise_id, set_kind, set_number, load_kg, assistance_kg, reps, rir_actual, notes")
     .in("training_session_exercise_id", ids)
     .order("set_kind")
     .order("set_number");

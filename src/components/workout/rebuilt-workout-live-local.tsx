@@ -7,7 +7,7 @@ import { Card } from "@/components/ui/card";
 import { EmptyState, LoadingState } from "@/components/ui/states";
 import { createClient } from "@/lib/supabase/client";
 import { resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
-import { completeRebuiltSession, confirmRebuiltSessionSubstitution, loadActiveRebuiltProgram, loadRebuiltPreviousPerformance, loadRebuiltSession, saveRebuiltSet, startOrResumeRebuiltSession } from "@/lib/training-rebuild-data";
+import { completeRebuiltSession, confirmRebuiltSessionSubstitution, loadRebuiltPreviousPerformance, loadRebuiltSession, loadV2RebuiltProgram, saveRebuiltSet, startOrResumeRebuiltSession, v2ProgrammeSelectionMessage } from "@/lib/training-rebuild-data";
 import type { RebuiltTrainingSession, RebuiltTrainingSlot, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog } from "@/lib/training-rebuild-types";
 import { RebuiltWorkoutEngine } from "./rebuilt-workout-engine";
 
@@ -34,13 +34,14 @@ export function RebuiltWorkoutExperience({
   const loadProgram = useCallback(async () => {
     setError(null);
     const client = createClient();
-    const result = await loadActiveRebuiltProgram(client);
-    if (result.error?.message === "No active rebuilt programme is installed.") {
-      setNeedsInitialization(true);
+    const result = await loadV2RebuiltProgram(client);
+    if (result.error) { setError(result.error.message); return; }
+    if (result.data.kind !== "active") {
+      setNeedsInitialization(result.data.kind === "not_installed");
       setSelectedSlot(null);
+      if (result.data.kind !== "not_installed") setError(v2ProgrammeSelectionMessage(result.data));
       return;
     }
-    if (result.error) { setError(result.error.message); return; }
     setNeedsInitialization(false);
     setSelectedSlot(resolveScheduledTrainingSlot(result.data.slots, scheduledWeekday));
   }, [scheduledWeekday]);
@@ -58,9 +59,9 @@ export function RebuiltWorkoutExperience({
   async function initializeProgram() {
     setInitializing(true);
     setError(null);
-    const seeded = await createClient().rpc("create_initial_mens_physique_program");
+    const seeded = await createClient().rpc("install_vinesh_hypertrophy_v2_program");
     if (seeded.error) {
-      setError("Your four-day programme could not be initialized. Please try again before starting a workout.");
+      setError("Your V2 programme could not be installed. It will not replace an existing active programme automatically.");
       setInitializing(false);
       return;
     }
@@ -83,7 +84,7 @@ export function RebuiltWorkoutExperience({
   }
 
   if (loading) return <LoadingState label="Loading rebuilt training…" />;
-  if (!loaded && needsInitialization) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">FOUR-DAY PROGRAMME</p><h1 className="mt-1 text-2xl font-semibold">Initialize your new training plan</h1><p className="mt-2 text-sm text-zinc-400">This creates your personal Monday, Tuesday, Thursday, and Saturday programme once. It does not alter legacy workouts, history, or bodyweight data.</p><Button className="mt-4 w-full" loading={initializing} onClick={initializeProgram}>Initialize four-day programme</Button>{error ? <p role="alert" className="mt-3 text-sm text-red-300">{error}</p> : null}</Card></div>;
+  if (!loaded && needsInitialization) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">V2 FIVE-DAY PROGRAMME</p><h1 className="mt-1 text-2xl font-semibold">Install your V2 training plan</h1><p className="mt-2 text-sm text-zinc-400">This deliberately installs the Monday, Tuesday, Thursday, Friday, and Saturday V2 programme once. It never overwrites an existing active programme or alters legacy history, bodyweight, or shared catalogues.</p><Button className="mt-4 w-full" loading={initializing} onClick={initializeProgram}>Install V2 five-day programme</Button>{error ? <p role="alert" className="mt-3 text-sm text-red-300">{error}</p> : null}</Card></div>;
   if (error && !loaded) return <EmptyState title="Rebuilt training unavailable" description={error} />;
   if (!loaded && !selectedSlot) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">{scheduledWeekdayLabel.toUpperCase()}</p><h1 className="mt-1 text-2xl font-semibold">Rest day</h1><p className="mt-2 text-sm text-zinc-400">Your rebuilt programme has no scheduled training slot today. Training resumes on its next planned day.</p><Link href="/app/workout/history" className="mt-4 inline-flex min-h-11 items-center text-sm font-semibold text-sky-100 hover:text-sky-50">Record a completed past workout →</Link></Card></div>;
   if (!loaded) return <div className="mx-auto max-w-3xl space-y-5"><Card className="border-sky-300/15 bg-sky-300/[0.04]"><p className="text-[10px] font-bold tracking-[0.15em] text-sky-100">{scheduledWeekdayLabel.toUpperCase()} · PLANNED TRAINING</p><h1 className="mt-1 text-2xl font-semibold">{selectedSlot?.name}</h1><p className="mt-2 text-sm text-zinc-400">Exercise alternatives are selected inside this workout; they do not change today’s training slot.</p><Button className="mt-4 w-full" loading={starting} onClick={start} disabled={!selectedSlot}>Start or resume {selectedSlot?.name || "session"}</Button><Link href="/app/workout/history" className="mt-4 inline-flex min-h-11 items-center text-sm font-semibold text-sky-100 hover:text-sky-50">Record a completed past workout →</Link>{error ? <p role="alert" className="mt-3 text-sm text-red-300">{error}</p> : null}</Card></div>;

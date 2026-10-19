@@ -14,6 +14,8 @@ import {
   rebuiltPrimaryExternalLoadVolume,
   validateSubstitutionConfirmation,
   validateTrainingSetDraft,
+  VINESH_HYPERTROPHY_V2_PROGRAMME_NAME,
+  classifyV2ProgrammeSelection,
 } from "../src/lib/training-rebuild-logic.mjs";
 import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
 import { rebuiltMuscleWeekRows, rebuiltMuscleWeekStarts, rebuiltMuscleWeekWindow } from "../src/lib/rebuilt-muscle-progress-logic.mjs";
@@ -30,6 +32,21 @@ function coachHistory(reps, occurredOn = "2026-10-10", exerciseId = "press", loa
   return { exerciseId, occurredOn, sets: reps.map((rep, index) => ({ set_number: index + 1, set_kind: "working", reps: rep, rir_actual: rir, load_kg: load, assistance_kg: null })) };
 }
 
+const v2CoachPrescription = {
+  ...coachPrescription,
+  workingSetPrescriptions: [
+    { setNumber: 1, repMin: 12, repMax: 12, rirMin: 3, rirMax: 3, technicalFailure: false },
+    { setNumber: 2, repMin: 9, repMax: 9, rirMin: 2, rirMax: 2, technicalFailure: false },
+    { setNumber: 3, repMin: 6, repMax: 8, rirMin: 1, rirMax: 1, technicalFailure: false },
+  ],
+};
+
+function v2CoachHistory(reps, rirs, formClean = true) {
+  const result = coachHistory(reps);
+  result.sets.forEach((set, index) => { set.rir_actual = rirs[index]; if (formClean) set.form_clean = true; });
+  return result;
+}
+
 test("coach builds reps before increasing the configured load", () => {
   const source = coachHistory([9, 8, 8]);
   const before = structuredClone(source);
@@ -40,6 +57,45 @@ test("coach builds reps before increasing the configured load", () => {
   assert.equal(ready.decision, "increase_load");
   assert.deepEqual(ready.targets.map((set) => [set.loadKg, set.reps]), [[62.5, 6], [62.5, 6], [62.5, 6]]);
   assert.deepEqual(source, before, "recommendations must not mutate working weights");
+});
+
+test("coach uses V2 per-set reps and RIR instead of flattening them into a generic target", () => {
+  const ready = recommendProgression(v2CoachPrescription, [v2CoachHistory([12, 9, 8], [3, 2, 1])]);
+  assert.equal(ready.decision, "increase_load");
+  assert.equal(ready.perSetTargets, true);
+  assert.deepEqual(ready.targets.map((set) => [set.reps, set.repMin, set.repMax, set.rirMin, set.rirMax]), [[12, 12, 12, 3, 3], [9, 9, 9, 2, 2], [6, 6, 8, 1, 1]]);
+
+  const missed = recommendProgression(v2CoachPrescription, [v2CoachHistory([12, 8, 8], [3, 2, 1])]);
+  assert.equal(missed.decision, "increase_reps");
+  assert.deepEqual(missed.targets.map((set) => set.reps), [12, 9, 8]);
+
+  const rirMismatch = recommendProgression(v2CoachPrescription, [v2CoachHistory([12, 9, 8], [3, 1, 1])]);
+  assert.equal(rirMismatch.decision, "maintain");
+});
+
+test("V2 progression excludes intensity segments and requires recorded clean form", () => {
+  const withIntensitySegment = v2CoachHistory([12, 9, 8], [3, 2, 1]);
+  withIntensitySegment.sets.push(
+    { set_number: 4, set_kind: "drop_set", reps: 4, rir_actual: 0, load_kg: 45, assistance_kg: null, form_clean: true },
+    { set_number: 5, set_kind: "rest_pause", reps: 3, rir_actual: 0, load_kg: 60, assistance_kg: null, form_clean: true },
+    { set_number: 6, set_kind: "lengthened_partials", reps: 4, rir_actual: 0, load_kg: 45, assistance_kg: null, form_clean: true },
+  );
+  assert.equal(recommendProgression(v2CoachPrescription, [withIntensitySegment]).decision, "increase_load");
+
+  const noFormRecord = recommendProgression(v2CoachPrescription, [v2CoachHistory([12, 9, 8], [3, 2, 1], false)]);
+  assert.equal(noFormRecord.decision, "maintain");
+  assert.match(noFormRecord.uncertainty, /clean form is not recorded/);
+
+  const technicalFailure = recommendProgression({ ...v2CoachPrescription, workingSetPrescriptions: [...v2CoachPrescription.workingSetPrescriptions.slice(0, 2), { setNumber: 3, repMin: null, repMax: null, rirMin: null, rirMax: null, technicalFailure: true }] }, [v2CoachHistory([12, 9, 8], [3, 2, 1])]);
+  assert.equal(technicalFailure.decision, "insufficient_data");
+  assert.match(technicalFailure.evidence, /no complete numeric progression target/);
+});
+
+test("legacy scalar progression remains compatible when no V2 set prescription exists", () => {
+  const legacyReady = recommendProgression(coachPrescription, [coachHistory([10, 10, 10])]);
+  assert.equal(legacyReady.decision, "increase_load");
+  assert.equal(legacyReady.perSetTargets, false);
+  assert.deepEqual(legacyReady.targets.map((set) => set.reps), [6, 6, 6]);
 });
 
 test("coach refuses load progression for missing RIR, excess effort, mixed loads or unknown increments", () => {
@@ -140,6 +196,86 @@ test("unapplied substitution proposal preserves originals and blocks the unaudit
   assert.match(proposal, /grant execute on function public\.confirm_training_session_substitution/);
 });
 
+test("V2 programme selection never treats another rebuilt programme as V2", () => {
+  const v2 = { name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, isActive: true };
+  const v2Slots = [
+    { weekday: 1, name: "Upper A" }, { weekday: 2, name: "Lower A" },
+    { weekday: 4, name: "Upper B" }, { weekday: 5, name: "Lower B" },
+    { weekday: 6, name: "Specialization" },
+  ];
+  assert.equal(classifyV2ProgrammeSelection({ programme: v2, otherActiveProgramme: null, slots: v2Slots }).kind, "active");
+  assert.deepEqual(classifyV2ProgrammeSelection({ programme: null, otherActiveProgramme: { name: "Men's Physique Four-Day Foundation" } }), { kind: "other_active", programmeName: "Men's Physique Four-Day Foundation" });
+  assert.deepEqual(classifyV2ProgrammeSelection({ programme: null, otherActiveProgramme: null }), { kind: "not_installed" });
+  assert.deepEqual(classifyV2ProgrammeSelection({ programme: { ...v2, isActive: false }, otherActiveProgramme: null }), { kind: "inactive", programmeName: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME });
+  assert.equal(classifyV2ProgrammeSelection({ programme: v2, otherActiveProgramme: null, slots: v2Slots.slice(0, -1) }).kind, "invalid");
+});
+
+test("new-account V2 provisioning is marker-scoped, authenticated, and rollout-gated", async () => {
+  const proposal = await readFile(new URL("../supabase/proposals/0015_v2_new_account_provisioning.sql", import.meta.url), "utf8");
+  const route = await readFile(new URL("../src/app/api/training/v2-provision/route.ts", import.meta.url), "utf8");
+  const gate = await readFile(new URL("../src/components/app/v2-provisioning-gate.tsx", import.meta.url), "utf8");
+  const layout = await readFile(new URL("../src/app/app/layout.tsx", import.meta.url), "utf8");
+  const auth = await readFile(new URL("../src/components/auth/auth-form.tsx", import.meta.url), "utf8");
+
+  assert.match(proposal, /create table public\.training_v2_account_provisioning/);
+  assert.match(proposal, /references auth\.users\(id\) on delete cascade/);
+  assert.match(proposal, /insert into public\.training_v2_account_provisioning \(user_id\)/);
+  assert.match(proposal, /create or replace function public\.provision_pending_v2_program\(\)/);
+  assert.match(proposal, /if not found then\s+return null;/);
+  assert.match(proposal, /if v_status = 'installed' then[\s\S]*and is_active;[\s\S]*return v_program_id;/);
+  assert.match(proposal, /v_program_id := public\.install_vinesh_hypertrophy_v2_program\(\)/);
+  assert.match(proposal, /for update/);
+  assert.match(proposal, /revoke all on function public\.provision_pending_v2_program\(\) from public, anon/);
+  assert.match(proposal, /grant execute on function public\.provision_pending_v2_program\(\) to authenticated/);
+  assert.match(proposal, /create or replace function public\.is_v2_account_provisioning_pending\(\)/);
+  assert.match(proposal, /return exists \([\s\S]*where user_id = v_user_id[\s\S]*status = 'pending'/);
+  assert.match(proposal, /revoke all on function public\.is_v2_account_provisioning_pending\(\) from public, anon/);
+  assert.match(proposal, /grant execute on function public\.is_v2_account_provisioning_pending\(\) to authenticated/);
+
+  assert.match(route, /if \(!origin \|\| new URL\(origin\)\.origin !== origin \|\| origin !== expectedOrigin\)/);
+  assert.match(route, /return response\(\{ error: "Invalid provisioning request\." \}, 403\)/);
+  assert.match(route, /isRebuiltTrainingRolloutEnabled\(\)/);
+  assert.match(route, /if \(!isRebuiltTrainingRolloutEnabled\(\)\)/);
+  assert.match(route, /status: "deferred"/);
+  assert.match(route, /supabase\.auth\.getUser\(\)/);
+  assert.match(route, /supabase\.rpc\("provision_pending_v2_program"\)/);
+  assert.doesNotMatch(route, /bootstrap_hypertrophy_program/);
+  assert.match(gate, /fetch\("\/api\/training\/v2-provision"/);
+  assert.match(gate, /credentials: "same-origin"/);
+  assert.match(gate, /body\.status === "provisioned"/);
+  assert.match(gate, /Retry setup/);
+  assert.match(layout, /V2ProvisioningGate/);
+  assert.doesNotMatch(auth, /bootstrap_hypertrophy_program/);
+});
+
+test("flag-off onboarding hides the legacy installer only for pending V2 accounts", async () => {
+  const home = await readFile(new URL("../src/app/app/page.tsx", import.meta.url), "utf8");
+  assert.match(home, /supabase\.rpc\("is_v2_account_provisioning_pending"\)/);
+  assert.match(home, /pendingV2ProvisioningResult\.data === true/);
+  assert.match(home, /V2 setup temporarily unavailable/);
+  assert.match(home, /legacyInstallerAvailable \? <div[\s\S]*<ProgramInstaller \/>/);
+  assert.match(home, /!pendingV2Provisioning && !pendingV2ProvisioningResult\.error/);
+});
+
+test("every rebuilt V2 consumer uses the explicit V2 selector", async () => {
+  const files = [
+    "../src/components/workout/rebuilt-workout-live-local.tsx",
+    "../src/app/app/program/page.tsx",
+    "../src/components/workout/historical-workout-form.tsx",
+    "../src/lib/training-analyst-context.ts",
+    "../src/app/app/progress/page.tsx",
+    "../src/app/app/page.tsx",
+  ];
+  for (const file of files) {
+    const source = await readFile(new URL(file, import.meta.url), "utf8");
+    assert.match(source, /loadV2RebuiltProgram/, `${file} must use the explicit V2 selector`);
+    assert.doesNotMatch(source, /loadActiveRebuiltProgram/, `${file} must not use the generic rebuilt selector`);
+  }
+  const adapter = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
+  assert.match(adapter, /\.eq\("name", VINESH_HYPERTROPHY_V2_PROGRAMME_NAME\)/);
+  assert.match(adapter, /\.neq\("name", VINESH_HYPERTROPHY_V2_PROGRAMME_NAME\)/);
+});
+
 test("unapplied historical-workout proposal is atomic, authenticated, and does not backfill dates", async () => {
   const proposal = await readFile(new URL("../supabase/proposals/0012_historical_training_sessions.sql", import.meta.url), "utf8");
   assert.match(proposal, /PROPOSAL ONLY/);
@@ -236,7 +372,8 @@ async function mockedEvidenceLoader() {
   const historicalLogic = moduleUrl((await readFile(new URL("../src/lib/historical-workout-logic.mjs", import.meta.url), "utf8"))
     .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
   const data = moduleUrl((await compile("../src/lib/training-rebuild-data.ts"))
-    .replace('"./historical-workout-logic.mjs"', JSON.stringify(historicalLogic)));
+    .replace('"./historical-workout-logic.mjs"', JSON.stringify(historicalLogic))
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
   const calendar = moduleUrl(await compile("../src/lib/training-calendar.ts"));
   const coach = new URL("../src/lib/training-coach.mjs", import.meta.url).href;
   const context = (await compile("../src/lib/training-analyst-context.ts"))
@@ -257,6 +394,7 @@ function fakeReadClient(tables) {
       const query = {
         select() { return query; },
         eq(key, value) { call.filters.push([key, value]); rows = rows.filter((row) => row[key] === value); return query; },
+        neq(key, value) { rows = rows.filter((row) => row[key] !== value); return query; },
         is(key, value) { rows = rows.filter((row) => row[key] === value); return query; },
         not(key, _op, value) { rows = rows.filter((row) => row[key] !== value); return query; },
         gte(key, value) { rows = rows.filter((row) => row[key] >= value); return query; },
@@ -278,8 +416,8 @@ function fakeReadClient(tables) {
 function evidenceFixture() {
   const option = { id: "option-a", training_slot_id: "slot-a", role_key: "incline-press", is_default: true, exercise_id: "press", order_index: 1, target_sets: 3, rep_min: 6, rep_max: 10, rir_target: 2, rest_seconds: 120, progression_increment_kg: 2.5, exercise_library: { display_name: "Incline Press", logging_unit: "external_load_kg", equipment: ["dumbbells", "bench"] } };
   return {
-    training_programs: [{ id: "programme-a", user_id: "user-a", name: "Four-Day", start_date: "2026-10-12", is_active: true }],
-    training_program_slots: [1, 2, 4, 6].map((weekday, index) => ({ id: index ? `slot-${index}` : "slot-a", program_id: "programme-a", weekday, name: ["Upper A", "Lower A + Abs", "Upper B", "Lower B + Arms + Forearms"][index], training_intent: "Training", order_index: index + 1 })),
+    training_programs: [{ id: "programme-a", user_id: "user-a", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, start_date: "2026-10-12", is_active: true }],
+    training_program_slots: [1, 2, 4, 5, 6].map((weekday, index) => ({ id: index ? `slot-${index}` : "slot-a", program_id: "programme-a", weekday, name: ["Upper A", "Lower A", "Upper B", "Lower B", "Specialization"][index], training_intent: "Training", order_index: index + 1 })),
     training_slot_exercises: [option],
     exercise_library: [{ id: "press", logging_unit: "external_load_kg" }],
     exercise_library_muscles: [{ exercise_id: "press", muscle_name: "upper_chest", contribution: "primary", volume_credit: 1 }],
@@ -509,7 +647,10 @@ test("historical submission preserves payload shape and rejects unsafe retries b
 test("historical adapter calls only the authenticated RPC and translates known errors", async () => {
   const compile = async (path) => ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
   const logic = new URL("../src/lib/historical-workout-logic.mjs", import.meta.url).href;
-  const source = (await compile("../src/lib/training-rebuild-data.ts")).replace('"./historical-workout-logic.mjs"', JSON.stringify(logic));
+  const rebuildLogic = new URL("../src/lib/training-rebuild-logic.mjs", import.meta.url).href;
+  const source = (await compile("../src/lib/training-rebuild-data.ts"))
+    .replace('"./historical-workout-logic.mjs"', JSON.stringify(logic))
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic));
   const adapter = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
   const submission = {
     trainingSlotId: "11111111-1111-1111-1111-111111111111", occurredOn: "2026-10-13", requestId: "22222222-2222-2222-2222-222222222222",

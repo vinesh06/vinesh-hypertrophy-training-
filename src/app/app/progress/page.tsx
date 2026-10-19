@@ -9,12 +9,12 @@ import { addDaysToDateKey, localDateKey, localWeekStart } from "@/lib/training-c
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 import { createClient } from "@/lib/supabase/server";
 import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
+import { loadV2RebuiltProgram, v2ProgrammeSelectionMessage } from "@/lib/training-rebuild-data";
 
 type Record = { exercise_name: string; max_weight: number; max_reps: number; estimated_1rm: number };
 type ProgramDay = { day_of_week: number; name: string; workout_exercises: { is_active: boolean }[] };
 type Program = { created_at: string; workout_days: ProgramDay[] };
 type CompletedSession = { completed_at: string };
-type RebuiltProgram = { start_date: string; training_program_slots: { weekday: number }[] | null };
 type RebuiltRecord = { exercise_name: string; logging_unit: string; most_reps: number | null; best_estimated_1rm: number | null; lowest_assistance_kg: number | null };
 type RebuiltVolume = { muscle_name: string; contribution: "primary" | "secondary"; credited_sets: number };
 type RebuiltCompletedSession = { completed_at: string };
@@ -41,11 +41,14 @@ export default async function ProgressPage() {
     supabase.rpc("analytics_personal_records"),
     program ? supabase.from("workout_sessions").select("completed_at").not("completed_at", "is", null).gte("completed_at", program.created_at) : Promise.resolve({ data: [] }),
   ]);
-  const [rebuiltProgramResult, rebuiltRecordsResult, rebuiltVolumeResult, rebuiltSessionsResult] = await Promise.all([
-    rebuiltEnabled ? supabase.from("training_programs").select("start_date, training_program_slots(weekday)").eq("is_active", true).maybeSingle() : Promise.resolve({ data: null, error: null }),
-    rebuiltEnabled ? supabase.rpc("training_personal_records") : Promise.resolve({ data: [], error: null }),
-    rebuiltEnabled ? supabase.rpc("training_muscle_volume", { p_from: null, p_to: null }) : Promise.resolve({ data: [], error: null }),
-    rebuiltEnabled ? supabase.rpc("training_completed_sessions", { p_from: null, p_to: null }) : Promise.resolve({ data: [], error: null }),
+  const rebuiltProgramResult = rebuiltEnabled
+    ? await loadV2RebuiltProgram(supabase)
+    : { data: null, error: null };
+  const hasActiveV2Programme = rebuiltProgramResult.data?.kind === "active";
+  const [rebuiltRecordsResult, rebuiltVolumeResult, rebuiltSessionsResult] = await Promise.all([
+    hasActiveV2Programme ? supabase.rpc("training_personal_records") : Promise.resolve({ data: [], error: null }),
+    hasActiveV2Programme ? supabase.rpc("training_muscle_volume", { p_from: null, p_to: null }) : Promise.resolve({ data: [], error: null }),
+    hasActiveV2Programme ? supabase.rpc("training_completed_sessions", { p_from: null, p_to: null }) : Promise.resolve({ data: [], error: null }),
   ]);
   const rebuiltFailure = ([
     { label: "active programme", error: rebuiltProgramResult.error },
@@ -66,10 +69,10 @@ export default async function ProgressPage() {
     const applicableStart = weekStart < programStart ? programStart : weekStart; const applicableEnd = weekEnd > today ? today : weekEnd;
     return { label: new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone }).format(new Date(`${weekStart}T12:00:00Z`)), completed: completedDates.filter((date) => date >= weekStart && date <= weekEnd).length, scheduled: countScheduledDays(applicableStart, applicableEnd, workoutDays) };
   });
-  const rebuiltProgram = rebuiltProgramResult.data as unknown as RebuiltProgram | null;
+  const rebuiltProgram = rebuiltProgramResult.data?.kind === "active" ? rebuiltProgramResult.data : null;
   const rebuiltSessions = (rebuiltSessionsResult.data || []) as unknown as RebuiltCompletedSession[];
-  const rebuiltDays = new Set((rebuiltProgram?.training_program_slots || []).map((slot) => slot.weekday));
-  const rebuiltPlanned = rebuiltProgram && rebuiltProgram.start_date <= today ? countScheduledDays(rebuiltProgram.start_date, today, rebuiltDays) : 0;
+  const rebuiltDays = new Set((rebuiltProgram?.slots || []).map((slot) => slot.weekday));
+  const rebuiltPlanned = rebuiltProgram && rebuiltProgram.program.startDate <= today ? countScheduledDays(rebuiltProgram.program.startDate, today, rebuiltDays) : 0;
   const bodyweightValues = (bodyweight || []).map((entry) => Number(entry.weight)).filter(Number.isFinite);
   const muscleRows = (rebuiltVolumeResult.data || []) as unknown as RebuiltVolume[];
   const muscleTotals = new Map<string, { directSets: number; secondarySets: number }>();
@@ -122,7 +125,7 @@ export default async function ProgressPage() {
             <h2 className="mt-1 text-xl font-semibold">New training data</h2>
             <p className="mt-1 text-sm text-zinc-500">Shown separately from legacy programme analytics; no historical rows are copied or double-counted.</p>
           </div>
-          {rebuiltFailure ? <Card><p className="text-lg font-semibold">Rebuilt progress is temporarily unavailable</p><p className="mt-2 text-sm leading-6 text-zinc-500">We couldn’t load one part of your rebuilt training analytics. Your workout data is unchanged; please try again shortly.</p></Card> : rebuiltOverview ? <RebuiltTrainingOverview data={rebuiltOverview} /> : <p className="text-sm text-zinc-500">Your rebuilt programme will show analytics after it is initialized.</p>}
+          {rebuiltFailure ? <Card><p className="text-lg font-semibold">Rebuilt progress is temporarily unavailable</p><p className="mt-2 text-sm leading-6 text-zinc-500">We couldn’t load one part of your rebuilt training analytics. Your workout data is unchanged; please try again shortly.</p></Card> : rebuiltOverview ? <RebuiltTrainingOverview data={rebuiltOverview} /> : <p className="text-sm text-zinc-500">{rebuiltProgramResult.data && rebuiltProgramResult.data.kind !== "active" ? v2ProgrammeSelectionMessage(rebuiltProgramResult.data) : "Your V2 programme will show analytics after it is installed."}</p>}
         </section>
       ) : null}
     </div>

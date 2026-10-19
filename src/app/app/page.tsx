@@ -23,7 +23,7 @@ import {
 } from "@/lib/training-calendar";
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
-import { loadActiveRebuiltProgram } from "@/lib/training-rebuild-data";
+import { loadV2RebuiltProgram, v2ProgrammeSelectionMessage } from "@/lib/training-rebuild-data";
 import { buildRebuiltWeeklyCompletionState, rebuiltPrimaryExternalLoadVolume, resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
 type WorkoutDay = {
   id: string;
@@ -71,9 +71,9 @@ export default async function AppHomePage() {
   const supabase = await createClient();
   const rebuiltEnabled = isRebuiltTrainingRolloutEnabled();
   const rebuiltProgramResult = rebuiltEnabled
-    ? await loadActiveRebuiltProgram(supabase)
+    ? await loadV2RebuiltProgram(supabase)
     : null;
-  const rebuiltProgram = rebuiltProgramResult?.data || null;
+  const rebuiltProgram = rebuiltProgramResult?.data?.kind === "active" ? rebuiltProgramResult.data : null;
   const { data: programData } = await supabase
     .from("programs")
     .select(
@@ -83,6 +83,15 @@ export default async function AppHomePage() {
     .limit(1)
     .maybeSingle();
   const program = programData as Program | null;
+  // This RPC exposes only the caller's pending/not-pending state; the marker
+  // table itself remains inaccessible to browser clients. Fail closed so a
+  // newly registered account is never offered the legacy installer when the
+  // rollout state cannot be established.
+  const pendingV2ProvisioningResult = !rebuiltEnabled && !program
+    ? await supabase.rpc("is_v2_account_provisioning_pending")
+    : { data: false, error: null };
+  const pendingV2Provisioning = pendingV2ProvisioningResult.data === true;
+  const legacyInstallerAvailable = !pendingV2Provisioning && !pendingV2ProvisioningResult.error;
   const now = new Date();
   const timeZone = await userTrainingTimeZone();
   const localDay = localDayOfWeek(timeZone, now);
@@ -354,10 +363,10 @@ export default async function AppHomePage() {
         !rebuiltProgram ? (
           <Card>
             <EmptyState
-              title={rebuiltProgramResult?.error ? "Rebuilt programme unavailable" : "No rebuilt programme yet"}
-              description={rebuiltProgramResult?.error ? "Please try again shortly. Your existing training data has not been changed." : "Open Workout to initialize your four-day programme, then return here for your weekly overview."}
+              title={rebuiltProgramResult?.error ? "V2 programme unavailable" : rebuiltProgramResult?.data?.kind === "not_installed" ? "No V2 programme yet" : "V2 programme unavailable"}
+              description={rebuiltProgramResult?.error ? "Please try again shortly. Your existing training data has not been changed." : rebuiltProgramResult?.data && rebuiltProgramResult.data.kind !== "active" ? v2ProgrammeSelectionMessage(rebuiltProgramResult.data) : "Open Workout to install V2, then return here for your weekly overview."}
             />
-            {!rebuiltProgramResult?.error ? <div className="mt-4 flex justify-center"><Link href="/app/workout" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-lime-300 px-4 text-sm font-semibold text-zinc-950 transition-colors hover:bg-lime-200">Open Workout</Link></div> : null}
+            {!rebuiltProgramResult?.error && rebuiltProgramResult?.data?.kind === "not_installed" ? <div className="mt-4 flex justify-center"><Link href="/app/workout" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-lime-300 px-4 text-sm font-semibold text-zinc-950 transition-colors hover:bg-lime-200">Open Workout</Link></div> : null}
           </Card>
         ) : (
           <>
@@ -394,12 +403,10 @@ export default async function AppHomePage() {
       ) : !program ? (
         <Card>
           <EmptyState
-            title="Your program is ready to install"
-            description="Install your prescribed 12-week hypertrophy plan to see today’s training."
+            title={pendingV2Provisioning ? "V2 setup temporarily unavailable" : pendingV2ProvisioningResult.error ? "Programme setup temporarily unavailable" : "Your program is ready to install"}
+            description={pendingV2Provisioning ? "V2 setup is temporarily unavailable while the rebuilt training rollout is disabled. Please try again later; no legacy programme has been created." : pendingV2ProvisioningResult.error ? "We could not confirm your onboarding state, so no programme can be installed right now. Please try again shortly." : "Install your prescribed 12-week hypertrophy plan to see today’s training."}
           />
-          <div className="mt-4 flex justify-center">
-            <ProgramInstaller />
-          </div>
+          {legacyInstallerAvailable ? <div className="mt-4 flex justify-center"><ProgramInstaller /></div> : null}
         </Card>
       ) : (
         <>

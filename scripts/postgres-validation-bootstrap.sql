@@ -1,6 +1,7 @@
--- Minimal Supabase-compatible primitives for an isolated PostgreSQL container.
--- This file is only used by scripts/validate-training-foundation-postgres.sh.
-create extension if not exists pgcrypto;
+-- Minimal Supabase-compatible primitives for isolated PostgreSQL validation
+-- containers. Match the project's qualified extensions.digest convention.
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
 
 create schema if not exists auth;
 create table if not exists auth.users (

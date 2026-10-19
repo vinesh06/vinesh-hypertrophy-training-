@@ -7,7 +7,7 @@ import { Card } from "@/components/ui/card";
 import { EmptyState, LoadingState } from "@/components/ui/states";
 import { createClient } from "@/lib/supabase/client";
 import { historicalSubmissionFingerprint } from "@/lib/historical-workout-logic.mjs";
-import { loadActiveRebuiltProgram, loadSlotAlternatives, recordHistoricalTrainingSession } from "@/lib/training-rebuild-data";
+import { loadSlotAlternatives, loadV2RebuiltProgram, recordHistoricalTrainingSession, v2ProgrammeSelectionMessage } from "@/lib/training-rebuild-data";
 import type { HistoricalTrainingSessionSubmission, HistoricalTrainingSetDraft, RebuiltTrainingSlot, TrainingAlternative, TrainingLoggingUnit } from "@/lib/training-rebuild-types";
 
 type SetEditor = {
@@ -104,9 +104,10 @@ export function HistoricalWorkoutForm({ malaysiaToday, latestHistoricalDate }: {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      const result = await loadActiveRebuiltProgram(createClient());
+      const result = await loadV2RebuiltProgram(createClient());
       if (cancelled) return;
       if (result.error) { setError(result.error.message); setLoading(false); return; }
+      if (result.data.kind !== "active") { setError(v2ProgrammeSelectionMessage(result.data)); setLoading(false); return; }
       setSlots(result.data.slots);
       const first = result.data.slots[0];
       if (first) {

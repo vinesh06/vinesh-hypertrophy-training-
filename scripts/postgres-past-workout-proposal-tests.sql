@@ -1,5 +1,5 @@
--- Executable integration assertions for proposal 0012.
--- Run only after migrations 0001-0010 and proposals 0011/0012 in the existing
+-- Executable integration assertions for proposal 0012 plus the applied 0014 forward delta.
+-- Run only after migrations 0001-0010, proposals 0011/0012, and 0014 in the existing
 -- disposable PostgreSQL harness. This file creates no persistent fixture data
 -- outside the transaction used by that harness.
 \set ON_ERROR_STOP on
@@ -149,6 +149,20 @@ begin
     or (select original_exercise_id from public.training_session_exercises where training_session_id = v_session_id) <> v_exercise_id then
     raise exception 'Historical session did not persist the selected actual exercise and immutable original snapshot';
   end if;
+  if not exists (
+    select 1
+    from public.training_session_exercises session_exercise
+    join public.training_slot_exercises option on option.id = session_exercise.training_slot_exercise_id
+    where session_exercise.training_session_id = v_session_id
+      and session_exercise.prescription_label is not distinct from option.prescription_label
+      and session_exercise.execution_cue is not distinct from option.execution_cue
+      and session_exercise.working_set_prescriptions is not distinct from option.working_set_prescriptions
+      and session_exercise.original_prescription_label is not distinct from option.prescription_label
+      and session_exercise.original_execution_cue is not distinct from option.execution_cue
+      and session_exercise.original_working_set_prescriptions is not distinct from option.working_set_prescriptions
+  ) then
+    raise exception 'Legacy historical session did not preserve its nullable V2 fields';
+  end if;
 
   -- An exact retry is stable and produces no duplicate records.
   if (select id from public.record_completed_training_session(v_slot, v_historical_date, v_retry_id, v_payload)) <> v_session_id
@@ -287,3 +301,93 @@ begin
 end;
 $$;
 reset role;
+
+-- V2 historical entries must snapshot the exact server-owned prescription from
+-- the selected option.  The caller supplies only an option and performed sets;
+-- it cannot choose or alter prescription JSON.
+set role authenticated;
+select set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+do $$
+declare
+  v_user_id uuid := auth.uid();
+  v_program_id uuid;
+  v_slot uuid;
+  v_option uuid;
+  v_session_id uuid;
+  v_historical_date date := ((now() at time zone 'Asia/Kuala_Lumpur')::date - 40);
+  v_payload jsonb;
+begin
+  update public.training_programs set is_active = false where user_id = v_user_id and is_active;
+  select public.install_vinesh_hypertrophy_v2_program() into v_program_id;
+  select slot.id, option.id into v_slot, v_option
+  from public.training_program_slots slot
+  join public.training_slot_exercises option on option.training_slot_id = slot.id and option.is_default
+  join public.exercise_library exercise on exercise.id = option.exercise_id
+  where slot.program_id = v_program_id and exercise.logging_unit = 'external_load_kg'
+  order by slot.weekday, option.order_index limit 1;
+  if v_slot is null or v_option is null then raise exception 'V2 fixture requires an external-load default option'; end if;
+  v_payload := jsonb_build_array(jsonb_build_object(
+    'training_slot_exercise_id', v_option,
+    'sets', jsonb_build_array(jsonb_build_object(
+      'set_kind', 'working', 'set_number', 1, 'load_kg', 50,
+      'assistance_kg', null, 'reps', 10, 'rir_actual', 2, 'notes', 'V2 historical test set'
+    ))
+  ));
+  select id into v_session_id
+  from public.record_completed_training_session(v_slot, v_historical_date, '44444444-4444-4444-4444-444444444444', v_payload);
+  if not exists (
+    select 1
+    from public.training_session_exercises session_exercise
+    join public.training_slot_exercises option on option.id = session_exercise.training_slot_exercise_id
+    where session_exercise.training_session_id = v_session_id
+      and session_exercise.prescription_label is not distinct from option.prescription_label
+      and session_exercise.execution_cue is not distinct from option.execution_cue
+      and session_exercise.working_set_prescriptions is not distinct from option.working_set_prescriptions
+      and session_exercise.original_prescription_label is not distinct from option.prescription_label
+      and session_exercise.original_execution_cue is not distinct from option.execution_cue
+      and session_exercise.original_working_set_prescriptions is not distinct from option.working_set_prescriptions
+  ) then
+    raise exception 'V2 historical session did not preserve its immutable prescription snapshot';
+  end if;
+end;
+$$;
+reset role;
+
+-- The V2 trigger must reject a mismatched snapshot rather than silently accept
+-- NULL or caller-selected prescription fields for a V2 programme option.
+do $$
+declare
+  v_program_id uuid;
+  v_session_id uuid;
+  v_slot uuid;
+  v_option public.training_slot_exercises%rowtype;
+begin
+  select id into v_program_id from public.training_programs
+  where user_id = '11111111-1111-1111-1111-111111111111' and name = 'Vinesh Hypertrophy Training V2';
+  select slot.id into v_slot from public.training_program_slots slot
+  where slot.program_id = v_program_id order by slot.weekday limit 1;
+  select option.* into v_option from public.training_slot_exercises option
+  where option.training_slot_id = v_slot and option.is_default
+  order by option.order_index limit 1;
+  begin
+    insert into public.training_sessions (user_id, training_slot_id, scheduled_for)
+    values ('11111111-1111-1111-1111-111111111111', v_slot, (now() at time zone 'Asia/Kuala_Lumpur')::date + 10)
+    returning id into v_session_id;
+    insert into public.training_session_exercises (
+      training_session_id, training_slot_exercise_id, exercise_id,
+      exercise_name_snapshot, order_index, target_sets, rep_min, rep_max,
+      rir_target, rest_seconds, progression_increment_kg, prescription_label,
+      execution_cue, working_set_prescriptions
+    ) values (
+      v_session_id, v_option.id, v_option.exercise_id,
+      (select display_name from public.exercise_library where id = v_option.exercise_id),
+      v_option.order_index, v_option.target_sets, v_option.rep_min, v_option.rep_max,
+      v_option.rir_target, v_option.rest_seconds, v_option.progression_increment_kg,
+      null, null, null
+    );
+    raise exception 'Mismatched V2 original snapshot was accepted';
+  exception when others then
+    if position('Original prescription must match a programme option for this session' in sqlerrm) = 0 then raise; end if;
+  end;
+end;
+$$;

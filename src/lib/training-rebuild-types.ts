@@ -4,6 +4,24 @@ export type TrainingLoggingUnit =
   | "assistance_kg";
 export type TrainingSetKind = "warmup" | "working";
 
+/**
+ * A working-set instruction is deliberately separate from a completed set
+ * log. It can describe a back-off or intensity technique without turning
+ * that instruction into an extra hypertrophy working set.
+ */
+export type TrainingWorkingSetPrescription = {
+  setNumber: number;
+  repMin: number | null;
+  repMax: number | null;
+  rirMin: number | null;
+  rirMax: number | null;
+  restMinSeconds: number | null;
+  restMaxSeconds: number | null;
+  technicalFailure: boolean;
+  loadInstruction: string | null;
+  techniqueInstruction: string | null;
+};
+
 export type TrainingAlternative = {
   id: string;
   roleKey: string;
@@ -15,6 +33,9 @@ export type TrainingAlternative = {
   rirTarget: number;
   restSeconds: number;
   progressionIncrementKg: number | null;
+  prescriptionLabel: string | null;
+  executionCue: string | null;
+  workingSetPrescriptions: TrainingWorkingSetPrescription[];
   exercise: {
     id: string;
     displayName: string;
@@ -33,6 +54,7 @@ export type TrainingSetLog = {
   assistance_kg: number | null;
   reps: number;
   rir_actual: number | null;
+  notes?: string | null;
 };
 
 export type TrainingSessionExercise = {
@@ -49,6 +71,9 @@ export type TrainingSessionExercise = {
   rirTarget: number;
   restSeconds: number;
   progressionIncrementKg: number | null;
+  prescriptionLabel: string | null;
+  executionCue: string | null;
+  workingSetPrescriptions: TrainingWorkingSetPrescription[];
   alternatives: TrainingAlternative[];
 };
 
@@ -79,6 +104,7 @@ export type RebuiltTrainingProgram = {
   id: string;
   name: string;
   startDate: string;
+  programmeGuidance: string[];
 };
 
 export type RebuiltTrainingSlot = {

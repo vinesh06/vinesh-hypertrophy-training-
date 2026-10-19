@@ -15,12 +15,21 @@ type SlotPlan = {
   alternatives: TrainingAlternative[];
 };
 
-function restText(seconds: number) {
-  const minutes = Math.floor(seconds / 60);
-  const remainder = seconds % 60;
-  return remainder
-    ? `${minutes ? `${minutes} min ` : ""}${remainder} sec rest`
-    : `${minutes} min rest`;
+function restText(minimum: number | null, maximum: number | null) {
+  if (minimum === null || maximum === null) return "Rest not separately specified";
+  const format = (seconds: number) => {
+    const minutes = Math.floor(seconds / 60);
+    const remainder = seconds % 60;
+    return remainder ? `${minutes ? `${minutes} min ` : ""}${remainder} sec` : `${minutes} min`;
+  };
+  return minimum === maximum ? `${format(minimum)} rest` : `${format(minimum)}–${format(maximum)} rest`;
+}
+
+function setInstruction(set: TrainingAlternative["workingSetPrescriptions"][number]) {
+  if (set.technicalFailure) return "Maximum clean reps to technical failure";
+  const reps = set.repMin === set.repMax ? String(set.repMin) : `${set.repMin}–${set.repMax}`;
+  const rir = set.rirMin === set.rirMax ? `${set.rirMin} RIR` : `${set.rirMin}–${set.rirMax} RIR`;
+  return `${reps} reps · ${rir} · ${restText(set.restMinSeconds, set.restMaxSeconds)}`;
 }
 
 function slotExerciseGroups(alternatives: TrainingAlternative[]) {
@@ -39,7 +48,7 @@ export function RebuiltProgramEmptyState() {
       <PageHeader
         eyebrow="FULL PROGRAM"
         title="Your rebuilt training plan"
-        description="Your active four-day programme is shown here once it has been initialized."
+        description="Your active rebuilt programme is shown here once it has been deliberately installed."
       />
       <EmptyState
         title="No rebuilt programme yet"
@@ -117,10 +126,9 @@ export function RebuiltProgramPlan({
                     return (
                       <li key={prescribed.id} className="rounded-xl border border-white/[0.07] bg-black/20 p-3">
                         <p className="text-xs text-zinc-500">{index + 1}. Prescribed exercise</p>
-                        <h3 className="mt-0.5 font-medium text-zinc-100">{prescribed.exercise.displayName}</h3>
-                        <p className="mt-2 text-sm text-zinc-300">
-                          {prescribed.targetSets} × {prescribed.repMin}–{prescribed.repMax} reps · RIR {prescribed.rirTarget} · {restText(prescribed.restSeconds)}
-                        </p>
+                        <h3 className="mt-0.5 font-medium text-zinc-100">{prescribed.prescriptionLabel || prescribed.exercise.displayName}</h3>
+                        {prescribed.executionCue ? <p className="mt-2 text-xs leading-5 text-lime-100/90">Cue: {prescribed.executionCue}</p> : null}
+                        {prescribed.workingSetPrescriptions.length ? <ol className="mt-2 space-y-1 text-sm text-zinc-300">{prescribed.workingSetPrescriptions.map((set) => <li key={set.setNumber}>Set {set.setNumber}: {setInstruction(set)}{set.loadInstruction ? ` · ${set.loadInstruction}` : ""}{set.techniqueInstruction ? ` · ${set.techniqueInstruction}` : ""}</li>)}</ol> : <p className="mt-2 text-sm text-zinc-300">{prescribed.targetSets} × {prescribed.repMin}–{prescribed.repMax} reps · RIR {prescribed.rirTarget} · {restText(prescribed.restSeconds, prescribed.restSeconds)}</p>}
                         <p className="mt-1 text-xs leading-5 text-zinc-500">{progression}</p>
                         {otherNames.length ? (
                           <p className="mt-2 text-xs leading-5 text-sky-100/80">
@@ -140,6 +148,7 @@ export function RebuiltProgramPlan({
           );
         })}
       </div>
+      {program.programmeGuidance.length ? <Card><p className="text-[10px] font-bold tracking-[0.15em] text-zinc-500">PROGRAMME EXECUTION</p><ul className="mt-3 space-y-2 text-sm leading-6 text-zinc-300">{program.programmeGuidance.map((item) => <li key={item}>• {item}</li>)}</ul></Card> : null}
     </div>
   );
 }

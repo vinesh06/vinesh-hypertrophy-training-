@@ -1,17 +1,53 @@
 /** Provider-independent coaching. History must contain completed, actual exercises. */
-/** @typedef {{set_number:number, reps:number, rir_actual:number|null, load_kg:number|null, assistance_kg:number|null, set_kind?:string}} CoachSet */
+/** @typedef {{set_number:number, reps:number, rir_actual:number|null, load_kg:number|null, assistance_kg:number|null, set_kind?:string, form_clean?:boolean}} CoachSet */
 /** @typedef {{exerciseId:string, occurredOn:string, sets:CoachSet[]}} CoachPerformance */
-/** @typedef {{exerciseId:string, loggingUnit:string, targetSets:number, repMin:number, repMax:number, rirTarget:number, progressionIncrementKg:number|null}} CoachPrescription */
+/** @typedef {{setNumber:number, repMin:number|null, repMax:number|null, rirMin:number|null, rirMax:number|null, technicalFailure:boolean}} CoachWorkingSetPrescription */
+/** @typedef {{exerciseId:string, loggingUnit:string, targetSets:number, repMin:number, repMax:number, rirTarget:number, progressionIncrementKg:number|null, workingSetPrescriptions?:CoachWorkingSetPrescription[]}} CoachPrescription */
+
+function perSetPrescription(prescription) {
+  const sets = prescription.workingSetPrescriptions;
+  if (!Array.isArray(sets) || sets.length === 0) return { value: null };
+  if (sets.length !== prescription.targetSets) return { error: "The per-set prescription does not match the prescribed working-set count." };
+  const value = sets.map((set, index) => ({
+    setNumber: set?.setNumber,
+    repMin: set?.repMin,
+    repMax: set?.repMax,
+    rirMin: set?.rirMin,
+    rirMax: set?.rirMax,
+    technicalFailure: set?.technicalFailure === true,
+  }));
+  if (value.some((set, index) => !Number.isInteger(set.setNumber) || set.setNumber !== index + 1)) return { error: "The per-set prescription has an invalid set order." };
+  if (value.some((set) => set.technicalFailure || !Number.isInteger(set.repMin) || !Number.isInteger(set.repMax) || set.repMin < 1 || set.repMax < set.repMin || !Number.isFinite(set.rirMin) || !Number.isFinite(set.rirMax) || set.rirMin < 0 || set.rirMax < set.rirMin)) {
+    return { error: "The per-set prescription has no complete numeric progression target." };
+  }
+  return { value };
+}
+
+function targetForSet(set, index, perSet, prescription) {
+  const target = perSet ? perSet[index] : { repMin: prescription.repMin, repMax: prescription.repMax, rirMin: prescription.rirTarget, rirMax: prescription.rirTarget, technicalFailure: false };
+  return {
+    setNumber: set.set_number,
+    reps: Math.min(target.repMax, Math.max(target.repMin, set.reps + 1)),
+    loadKg: set.load_kg,
+    assistanceKg: set.assistance_kg,
+    repMin: target.repMin,
+    repMax: target.repMax,
+    rirMin: target.rirMin,
+    rirMax: target.rirMax,
+    technicalFailure: target.technicalFailure,
+  };
+}
 
 /** @param {CoachPrescription} prescription @param {CoachPerformance[]} history */
 export function recommendProgression(prescription, history) {
   const { exerciseId, loggingUnit, targetSets, repMin, repMax, rirTarget } = prescription;
+  const prescriptionSets = perSetPrescription(prescription);
   const performances = history.filter((entry) => entry.exerciseId === exerciseId)
     .sort((a, b) => b.occurredOn.localeCompare(a.occurredOn)).slice(0, 6)
-    .map((entry) => ({ ...entry, sets: entry.sets.filter((set) => set.set_kind !== "warmup").sort((a, b) => a.set_number - b.set_number) }));
+    .map((entry) => ({ ...entry, sets: entry.sets.filter((set) => set.set_kind === "working").sort((a, b) => a.set_number - b.set_number) }));
   const latest = performances[0];
   const result = {
-    exerciseId, decision: "insufficient_data", rirTarget, targets: /** @type {{setNumber:number, reps:number, loadKg:number|null, assistanceKg:number|null}[]} */ ([]),
+    exerciseId, decision: "insufficient_data", rirTarget, perSetTargets: prescriptionSets.value !== null, targets: /** @type {{setNumber:number, reps:number, loadKg:number|null, assistanceKg:number|null, repMin:number, repMax:number, rirMin:number, rirMax:number, technicalFailure:boolean}[]} */ ([]),
     evidence: "No completed working-set performance for this exact exercise.",
     uncertainty: "Establish a baseline with the prescribed reps and RIR; no starting load can be inferred.",
     sessionsCompared: performances.length,
@@ -19,6 +55,7 @@ export function recommendProgression(prescription, history) {
   if (!["external_load_kg", "bodyweight", "assistance_kg"].includes(loggingUnit) || !Number.isInteger(targetSets) || targetSets < 1 || repMin < 1 || repMax < repMin || !Number.isFinite(rirTarget)) {
     return { ...result, evidence: "The exercise prescription is incomplete or invalid.", uncertainty: "Verify the programme before calculating targets." };
   }
+  if (prescriptionSets.error) return { ...result, evidence: prescriptionSets.error, uncertainty: "Do not infer a generic target from a malformed or technical-failure set prescription." };
   if (!latest?.sets.length) return result;
   const sets = latest.sets;
   const load = (/** @type {CoachSet} */ set) => loggingUnit === "assistance_kg" ? set.assistance_kg : loggingUnit === "bodyweight" ? 0 : set.load_kg;
@@ -26,33 +63,49 @@ export function recommendProgression(prescription, history) {
     && sets.every((set, index) => set.set_number === index + 1 && Number.isInteger(set.reps) && set.reps > 0
       && (loggingUnit === "bodyweight" || (load(set) !== null && Number.isFinite(load(set)) && load(set) >= 0)));
   if (!complete) return { ...result, evidence: `Latest performance contains ${sets.length} working sets; ${targetSets} prescribed.`, uncertainty: "Incomplete or inconsistent sets cannot establish readiness to increase load." };
-  result.targets = sets.map((set) => ({ setNumber: set.set_number, reps: Math.min(repMax, Math.max(repMin, set.reps + 1)), loadKg: set.load_kg, assistanceKg: set.assistance_kg }));
-  result.evidence = `Latest working reps: ${sets.map((set) => set.reps).join(" / ")} against ${repMin}–${repMax}, ${targetSets} sets.`;
+  result.targets = sets.map((set, index) => targetForSet(set, index, prescriptionSets.value, prescription));
+  result.evidence = prescriptionSets.value
+    ? `Latest working reps: ${sets.map((set) => set.reps).join(" / ")} against the saved per-set prescription.`
+    : `Latest working reps: ${sets.map((set) => set.reps).join(" / ")} against ${repMin}–${repMax}, ${targetSets} sets.`;
   result.decision = "increase_reps";
   result.uncertainty = performances.length < 3 ? "A short history is a baseline, not proof of a trend or plateau." : "Compare only the same exercise, equipment setup and load convention.";
   const sameLoad = sets.every((set) => load(set) === load(sets[0]));
-  const topWithEffort = sameLoad && sets.every((set) => set.reps >= repMax && set.rir_actual !== null && set.rir_actual >= rirTarget);
+  const topWithEffort = sameLoad && sets.every((set, index) => {
+    const target = prescriptionSets.value?.[index];
+    return target
+      ? set.reps >= target.repMax && set.rir_actual !== null && set.rir_actual >= target.rirMin && set.rir_actual <= target.rirMax
+      : set.reps >= repMax && set.rir_actual !== null && set.rir_actual >= rirTarget;
+  });
   if (topWithEffort) {
+    if (prescriptionSets.value && !sets.every((set) => set.form_clean === true)) {
+      result.decision = "maintain";
+      result.targets = result.targets.map((target) => ({ ...target, reps: target.repMax }));
+      result.uncertainty = "All numeric V2 targets were reached, but clean form is not recorded for every set. Do not increase load automatically.";
+      return result;
+    }
     const increment = prescription.progressionIncrementKg;
     if (loggingUnit === "bodyweight") {
       result.decision = "maintain";
-      result.targets = result.targets.map((target) => ({ ...target, reps: repMax }));
+      result.targets = result.targets.map((target) => ({ ...target, reps: target.repMax }));
       result.uncertainty = "Bodyweight progression does not imply adding external weight. Ask about technique or a permitted variation.";
     } else if (increment !== null && Number.isFinite(increment) && increment > 0 && (loggingUnit !== "assistance_kg" || load(sets[0]) >= increment)) {
       result.decision = loggingUnit === "assistance_kg" ? "reduce_assistance" : "increase_load";
-      result.targets = result.targets.map((target) => ({ ...target, reps: repMin,
+      result.targets = result.targets.map((target) => ({ ...target, reps: target.repMin,
         loadKg: loggingUnit === "external_load_kg" ? Number((sets[0].load_kg + increment).toFixed(2)) : null,
         assistanceKg: loggingUnit === "assistance_kg" ? Number((sets[0].assistance_kg - increment).toFixed(2)) : null }));
-      result.uncertainty = "This uses the configured increment. Confirm the equipment supports it, including per-dumbbell versus total load; technique was not measured.";
+      result.uncertainty = "This uses the configured increment. Confirm the equipment supports it, including per-dumbbell versus total load.";
     } else {
       result.decision = "maintain";
       result.uncertainty = "Top reps and prescribed RIR achieved. Confirm the smallest available load/assistance step before a numeric increase.";
     }
     return result;
   }
-  if (sets.some((set) => set.rir_actual === null || set.rir_actual < rirTarget) || !sameLoad) {
+  if (sets.some((set, index) => {
+    const target = prescriptionSets.value?.[index];
+    return set.rir_actual === null || (target ? set.rir_actual < target.rirMin || set.rir_actual > target.rirMax : set.rir_actual < rirTarget);
+  }) || !sameLoad) {
     result.decision = "maintain";
-    result.targets = result.targets.map((target, index) => ({ ...target, reps: Math.min(repMax, Math.max(repMin, sets[index].reps)) }));
+    result.targets = result.targets.map((target, index) => ({ ...target, reps: Math.min(target.repMax, Math.max(target.repMin, sets[index].reps)) }));
     result.uncertainty = !sameLoad ? "Mixed working loads are not a comparable top-of-range result. Keep each set's load separate." : "Missing RIR or effort beyond the prescribed target prevents recommending a load increase.";
   }
   const recent = performances.slice(0, 3);
@@ -86,7 +139,7 @@ export function summarizeMuscleCredit(performances, mappings) {
     if (!uniqueMappings.has(key) || mapping.contribution === "primary") uniqueMappings.set(key, mapping);
   }
   for (const performance of performances) {
-    const working = performance.sets.filter((set) => set.set_kind !== "warmup").length;
+    const working = performance.sets.filter((set) => set.set_kind === "working").length;
     for (const mapping of uniqueMappings.values()) {
       if (mapping.exercise_id !== performance.exerciseId) continue;
       const total = totals.get(mapping.muscle_name) || { muscle: mapping.muscle_name, directSets: 0, secondaryCredit: 0 };

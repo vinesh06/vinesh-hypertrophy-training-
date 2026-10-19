@@ -1,15 +1,15 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { loadActiveRebuiltProgram, loadSlotAlternatives } from "./training-rebuild-data";
+import { loadSlotAlternatives, loadV2RebuiltProgram, v2ProgrammeSelectionMessage } from "./training-rebuild-data";
 import { recommendProgression, suggestSubstitutes, summarizeMuscleCredit } from "./training-coach.mjs";
 import { localDateKey, localDayOfWeek, localWeekStart, addDaysToDateKey } from "./training-calendar";
-import type { TrainingAlternative } from "./training-rebuild-types";
+import type { TrainingAlternative, TrainingWorkingSetPrescription } from "./training-rebuild-types";
 
 type WorkingSet = { set_number: number; set_kind: string; load_kg: number | null; assistance_kg: number | null; reps: number; rir_actual: number | null };
 type SessionExercise = {
   id: string; exercise_id: string; training_slot_exercise_id: string; exercise_name_snapshot: string;
   target_sets: number; rep_min: number; rep_max: number; rir_target: number; rest_seconds: number;
-  progression_increment_kg: number | null; training_set_logs: WorkingSet[] | null;
+  progression_increment_kg: number | null; working_set_prescriptions: TrainingWorkingSetPrescription[] | null; training_set_logs: WorkingSet[] | null;
 };
 type Session = { id: string; training_slot_id: string; scheduled_for: string; occurred_on: string | null; completed_at: string | null; training_session_exercises: SessionExercise[] | null };
 type MuscleMapping = { exercise_id: string; muscle_name: string; contribution: string; volume_credit: number };
@@ -60,18 +60,18 @@ export async function loadAnalystEvidence(
       legacySummary: { records: (records.data || []).slice(0, 8) },
       limitations: ["Legacy aggregates only: no rebuilt or cross-catalogue performance comparison.", "Legacy completion count is limited to the latest 100 completed sessions.", "No exercise-level next-session targets without rebuilt prescription and actual-exercise history."] };
   }
-  const programme = await loadActiveRebuiltProgram(client);
+  const programme = await loadV2RebuiltProgram(client);
   if (programme.error) {
-    if (programme.error.message === "No active rebuilt programme is installed.") return { ...base, limitations: ["No active rebuilt programme. Open Workout to initialize it; the Analyst does not create programmes."] };
     throw new Error("Training evidence is unavailable.");
   }
+  if (programme.data.kind !== "active") return { ...base, limitations: [v2ProgrammeSelectionMessage(programme.data)] };
   const { program, slots } = programme.data;
   const options = await Promise.all(slots.map(async (slot) => {
     const result = await loadSlotAlternatives(client, slot.id);
     if (result.error) throw new Error("Training alternatives are unavailable.");
     return { slot, alternatives: result.data };
   }));
-  const sessionSelect = "id, training_slot_id, scheduled_for, occurred_on, completed_at, training_session_exercises(id, exercise_id, training_slot_exercise_id, exercise_name_snapshot, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, training_set_logs(set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))";
+  const sessionSelect = "id, training_slot_id, scheduled_for, occurred_on, completed_at, training_session_exercises(id, exercise_id, training_slot_exercise_id, exercise_name_snapshot, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, working_set_prescriptions, training_set_logs(set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))";
   const [completedResult, activeResult, libraryResult, mappingsResult, weekCount] = await Promise.all([
     client.from("training_sessions").select(sessionSelect).eq("user_id", userId).not("completed_at", "is", null).order("scheduled_for", { ascending: false }).order("completed_at", { ascending: false }).limit(24)
       .limit(24, { referencedTable: "training_session_exercises" }).limit(36, { referencedTable: "training_session_exercises.training_set_logs" }),
@@ -99,13 +99,13 @@ export async function loadAnalystEvidence(
   const nextSlot = [...slots].sort((left, right) => ((left.weekday - weekday + 7) % 7) - ((right.weekday - weekday + 7) % 7))[0];
   const selectedPlan = options.find((plan) => plan.slot.id === (active?.training_slot_id || nextSlot?.id));
   const coachingFor = (option: TrainingAlternative, slotName: string): AnalystTarget => ({
-    ...recommendProgression({ exerciseId: option.exercise.id, loggingUnit: option.exercise.loggingUnit, targetSets: option.targetSets, repMin: option.repMin, repMax: option.repMax, rirTarget: option.rirTarget, progressionIncrementKg: option.progressionIncrementKg }, history),
+    ...recommendProgression({ exerciseId: option.exercise.id, loggingUnit: option.exercise.loggingUnit, targetSets: option.targetSets, repMin: option.repMin, repMax: option.repMax, rirTarget: option.rirTarget, progressionIncrementKg: option.progressionIncrementKg, workingSetPrescriptions: option.workingSetPrescriptions }, history),
     exerciseName: option.exercise.displayName, slotName, loggingUnit: option.exercise.loggingUnit,
   });
   const targets: AnalystTarget[] = input.exerciseId
     ? options.flatMap((plan) => plan.alternatives.filter((option) => option.exercise.id === input.exerciseId).map((option) => coachingFor(option, plan.slot.name))).slice(0, 4)
     : active ? (active.training_session_exercises || []).map((exercise) => ({
-      ...recommendProgression({ exerciseId: exercise.exercise_id, loggingUnit: units.get(exercise.exercise_id) || "unknown", targetSets: exercise.target_sets, repMin: exercise.rep_min, repMax: exercise.rep_max, rirTarget: Number(exercise.rir_target), progressionIncrementKg: exercise.progression_increment_kg === null ? null : Number(exercise.progression_increment_kg) }, history),
+      ...recommendProgression({ exerciseId: exercise.exercise_id, loggingUnit: units.get(exercise.exercise_id) || "unknown", targetSets: exercise.target_sets, repMin: exercise.rep_min, repMax: exercise.rep_max, rirTarget: Number(exercise.rir_target), progressionIncrementKg: exercise.progression_increment_kg === null ? null : Number(exercise.progression_increment_kg), workingSetPrescriptions: exercise.working_set_prescriptions || [] }, history),
       exerciseName: exercise.exercise_name_snapshot, slotName: selectedPlan?.slot.name || "Active session", loggingUnit: units.get(exercise.exercise_id) || "unknown",
     })) : (selectedPlan?.alternatives || []).filter((option) => option.isDefault).map((option) => coachingFor(option, selectedPlan!.slot.name));
   const substitutions = (selectedPlan?.alternatives || []).filter((option) => input.exerciseId ? option.exercise.id === input.exerciseId : active ? active.training_session_exercises?.some((exercise) => exercise.training_slot_exercise_id === option.id) : option.isDefault).map((option) => {

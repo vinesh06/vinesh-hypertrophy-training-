@@ -5,7 +5,7 @@ Vinesh Hypertrophy Training is a mobile-first personal training log for a long-t
 ## Current product state
 
 - Email/password authentication, protected `/app/*` routes, and user-scoped Supabase data are live.
-- The legacy programme, workout logging, History, Progress, bodyweight, measurements, muscle tracking, and Training Analyst remain the active production experience.
+- The legacy programme and its historical records remain available while the dual rebuilt rollout is disabled. The V2 release uses a separate rebuilt programme and never migrates or overwrites legacy programme data.
 - `0010_training_rebuild_foundation.sql` added a separate, non-destructive rebuilt training foundation. It preserves legacy records; it does not migrate, copy, or delete them.
 - Rebuilt Workout, History, History detail, and Progress behaviour are deliberately gated. They activate only when both server-side variables are exactly `"true"`:
 
@@ -15,23 +15,26 @@ Vinesh Hypertrophy Training is a mobile-first personal training log for a long-t
   ```
 
   If the rollout variable is unset, empty, or any value other than `true`, legacy behaviour remains active even if the original flag is `true`.
+- The reviewed V2 new-account provisioning proposal marks accounts created after it is applied as pending, then installs V2 through an authenticated server-gated path on their first `/app` visit. It never invokes the legacy bootstrap RPC. With either rollout flag disabled, provisioning is deferred without creating a legacy programme.
 - The latest known deployed commit is `21a7fb6`; its Vercel deployment was reported Ready. Production environment-variable values have not been independently verified. A Ready deployment does not prove every live page works.
 
-## Intended rebuilt programme
+## Approved V2 programme
 
-The intended rebuilt split has four training days:
+The approved V2 split has five training days:
 
 | Day | Session |
 | --- | --- |
 | Monday | Upper A |
-| Tuesday | Lower A + Abs |
+| Tuesday | Lower A |
 | Wednesday | Rest |
 | Thursday | Upper B |
-| Friday | Rest |
-| Saturday | Lower B + Arms + Forearms |
+| Friday | Lower B |
+| Saturday | Specialization |
 | Sunday | Rest |
 
-The current live application has been reported to show five training days. Source inspection explains why that report is plausible: while the rollout gate is off, `/app/workout` reads the legacy `programs`/`workout_days` path, whose bootstrap seed contains Monday Upper A, Tuesday Lower A, Thursday Push, Friday Pull, and Saturday Lower B. The rebuilt four-day seed exists in `0010`, but it is selected only after both rollout flags are enabled. The remaining production investigation is to verify the authenticated user's persisted legacy programme and the runtime feature-flag values without changing either; this repository does not claim the production UI already renders the intended four-day split.
+`/app/v2-preview` renders this canonical definition locally for review and makes no Supabase reads or writes. It does not establish that V2 is installed, active, or available in the database-backed workout routes.
+
+The canonical hosted V2 forward migration is `0014_vinesh_hypertrophy_v2_forward.sql`. It was applied once to the reviewed hosted target without backfilling historical migration-ledger entries; do not replay it. `0013_vinesh_hypertrophy_v2.sql` is retained as the historical proposal/fixture from which the forward delta was derived. A legacy or other rebuilt programme must never be treated as V2 merely because it is active.
 
 ## Stack and architecture
 
@@ -83,7 +86,7 @@ ENABLE_REBUILT_TRAINING_ROLLOUT=false
 
 ## Database migrations
 
-Migrations live in [`supabase/migrations`](supabase/migrations) and must be applied in filename order to a compatible environment. The production project has migrations `0001` through `0010` applied; do not rerun an already-applied migration blindly.
+Migrations live in [`supabase/migrations`](supabase/migrations) and must be applied in filename order to a compatible environment. The hosted project has pre-existing schema evidence for the `0001`–`0012` foundations but no reconstructed historical ledger; do not replay or backfill those versions. `0014_vinesh_hypertrophy_v2_forward.sql` is the reviewed, already-applied V2 forward delta and must not be replayed blindly.
 
 - `0001`–`0004`: legacy foundation, ownership hardening, workout RPCs, and history/progress analytics.
 - `0005`–`0009`: programme refinements, muscle tracking, measurements, and athlete profile fields.
@@ -98,6 +101,8 @@ The read-only coaching foundation at `/app/analyst` provides exercise-specific n
 ```bash
 npm run validate:training-foundation
 npm run test:training-rebuild
+npm run validate:v2-programme
+node scripts/validate-v2-preview-sql-contract.mjs
 npm run validate:training-foundation:postgres
 npm run lint
 npm run build

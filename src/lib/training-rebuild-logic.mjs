@@ -186,7 +186,62 @@ export function applyTrainingAlternative(sessionExercise, alternative) {
     rirTarget: alternative.rirTarget,
     restSeconds: alternative.restSeconds,
     progressionIncrementKg: alternative.progressionIncrementKg,
+    ...(alternative.prescriptionLabel === undefined ? {} : { prescriptionLabel: alternative.prescriptionLabel }),
+    ...(alternative.executionCue === undefined ? {} : { executionCue: alternative.executionCue }),
+    ...(alternative.workingSetPrescriptions === undefined ? {} : { workingSetPrescriptions: alternative.workingSetPrescriptions }),
   };
+}
+
+// The installer in the applied forward migration 0014 uses this exact name as its durable V2
+// identity. The schema has no separate programme-version column.
+export const VINESH_HYPERTROPHY_V2_PROGRAMME_NAME = "Vinesh Hypertrophy Training V2";
+
+const v2Slots = [
+  { weekday: 1, name: "Upper A" },
+  { weekday: 2, name: "Lower A" },
+  { weekday: 4, name: "Upper B" },
+  { weekday: 5, name: "Lower B" },
+  { weekday: 6, name: "Specialization" },
+];
+
+/** @typedef {{ name: string, isActive: boolean }} V2ProgrammeCandidate */
+/** @typedef {{ name?: string | null } | null} V2OtherActiveProgramme */
+/** @typedef {{ weekday: number, name: string }} V2ProgrammeScheduleSlot */
+/** @typedef {{ kind: "not_installed" } | { kind: "other_active", programmeName: string }} V2ProgrammeAbsentSelection */
+/** @typedef {{ kind: "active" } | { kind: "inactive", programmeName: string } | { kind: "invalid", programmeName: string }} V2ProgrammePresentSelection */
+/** @typedef {V2ProgrammeAbsentSelection | V2ProgrammePresentSelection} V2ProgrammeSelectionStatus */
+
+/**
+ * @overload
+ * @param {{ programme: null, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V2ProgrammeAbsentSelection}
+ */
+/**
+ * @overload
+ * @param {{ programme: V2ProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V2ProgrammePresentSelection}
+ */
+/**
+ * Classify an owner-scoped rebuilt-programme read before any V2 screen uses
+ * it.  This is intentionally stricter than an `is_active` filter: an active
+ * four-day foundation programme is not a V2 programme.
+ *
+ * @param {{ programme: V2ProgrammeCandidate | null, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V2ProgrammeSelectionStatus}
+ */
+export function classifyV2ProgrammeSelection({ programme, otherActiveProgramme, slots = [] }) {
+  if (!programme) {
+    return otherActiveProgramme
+      ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
+      : { kind: "not_installed" };
+  }
+  if (!programme.isActive) return { kind: "inactive", programmeName: programme.name };
+  const expected = new Set(v2Slots.map((slot) => `${slot.weekday}:${slot.name}`));
+  const actual = new Set((slots || []).map((slot) => `${slot.weekday}:${slot.name}`));
+  if (actual.size !== expected.size || [...expected].some((slot) => !actual.has(slot))) {
+    return { kind: "invalid", programmeName: programme.name };
+  }
+  return { kind: "active" };
 }
 
 /** Client-side feedback only. The confirmation RPC remains authoritative. */

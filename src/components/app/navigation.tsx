@@ -10,6 +10,7 @@ const items = [
   { href: "/app", label: "Home", icon: "⌂", exact: true },
   { href: "/app/workout", label: "Workout", icon: "◐" },
   { href: "/app/program", label: "Plan", icon: "≡" },
+  { href: "/app/v2-preview", label: "V2 Preview", icon: "⌁" },
   { href: "/app/history", label: "History", icon: "▤" },
   { href: "/app/progress", label: "Progress", icon: "⌁" },
   { href: "/app/muscles", label: "Muscles", icon: "◈" },

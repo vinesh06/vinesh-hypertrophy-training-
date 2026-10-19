@@ -45,7 +45,8 @@ run_sql() {
 run_sql < "$project_root/scripts/postgres-validation-bootstrap.sql"
 # Pin the exact prerequisite set. 0011 is an explicit proposal dependency of
 # 0012: it adds the immutable original-exercise fields that this proposal's
-# historical inserts must populate. Do not silently include later migrations.
+# historical inserts must populate. The applied 0014 forward delta then replaces that historical RPC so
+# V2 snapshots remain immutable. Do not silently include later migrations.
 prerequisite_migrations=(
   0001_hypertrophy_foundation.sql
   0002_session_program_ownership.sql
@@ -66,6 +67,7 @@ run_sql < "$project_root/scripts/postgres-validation-tests.sql"
 run_sql < "$project_root/supabase/proposals/0011_training_substitution_audit.sql"
 run_sql < "$project_root/scripts/postgres-substitution-proposal-tests.sql"
 run_sql < "$project_root/supabase/proposals/0012_historical_training_sessions.sql"
+run_sql < "$project_root/supabase/proposals/0014_vinesh_hypertrophy_v2_forward.sql"
 run_sql < "$project_root/scripts/postgres-past-workout-proposal-tests.sql"
 
 request_id="55555555-5555-5555-5555-555555555555"

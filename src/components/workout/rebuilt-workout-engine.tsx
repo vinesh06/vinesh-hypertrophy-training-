@@ -6,15 +6,45 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { applyTrainingAlternative, formatTrainingSet, isWorkingPrescriptionComplete, partitionTrainingSets, validateSubstitutionConfirmation, validateTrainingSetDraft } from "@/lib/training-rebuild-logic.mjs";
-import type { TrainingAlternative, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog } from "@/lib/training-rebuild-types";
+import type { TrainingAlternative, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog, TrainingWorkingSetPrescription } from "@/lib/training-rebuild-types";
 import { RestTimer } from "./rest-timer";
 
 type SaveResult = { success: boolean; message?: string };
 type SubstitutionConfirmation = { reason: string; expectedRevision: number; requestId: string; saveAsPreference: boolean };
 type PreviousWorkingSet = Pick<TrainingSetLog, "set_number" | "load_kg" | "assistance_kg" | "reps" | "rir_actual">;
 
-function restText(seconds: number) {
-  return seconds % 60 === 0 ? `${seconds / 60} min rest` : `${Math.floor(seconds / 60)}m ${seconds % 60}s rest`;
+function restText(minimum: number | null, maximum: number | null) {
+  if (minimum === null || maximum === null) return "Rest not separately specified";
+  const format = (seconds: number) => seconds % 60 === 0 ? `${seconds / 60} min` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return minimum === maximum ? `${format(minimum)} rest` : `${format(minimum)}–${format(maximum)} rest`;
+}
+
+function effortText(prescription: TrainingWorkingSetPrescription) {
+  if (prescription.technicalFailure) return "Technical failure";
+  return prescription.rirMin === prescription.rirMax ? `${prescription.rirMin} RIR` : `${prescription.rirMin}–${prescription.rirMax} RIR`;
+}
+
+function repsText(prescription: TrainingWorkingSetPrescription) {
+  return prescription.technicalFailure ? "Maximum clean reps" : prescription.repMin === prescription.repMax ? String(prescription.repMin) : `${prescription.repMin}–${prescription.repMax}`;
+}
+
+function initialRir(prescription: TrainingWorkingSetPrescription) {
+  return prescription.rirMin !== null && prescription.rirMin === prescription.rirMax ? String(prescription.rirMin) : "";
+}
+
+function prescriptionFor(exercise: TrainingSessionExercise, setNumber: number): TrainingWorkingSetPrescription {
+  return exercise.workingSetPrescriptions.find((item) => item.setNumber === setNumber) || {
+    setNumber,
+    repMin: exercise.repMin,
+    repMax: exercise.repMax,
+    rirMin: exercise.rirTarget,
+    rirMax: exercise.rirTarget,
+    restMinSeconds: exercise.restSeconds,
+    restMaxSeconds: exercise.restSeconds,
+    technicalFailure: false,
+    loadInstruction: null,
+    techniqueInstruction: null,
+  };
 }
 
 function LoadField({
@@ -37,18 +67,20 @@ function TrainingSetForm({
   exercise,
   kind,
   setNumber,
+  prescription,
   saving,
   onSave,
 }: {
   exercise: TrainingSessionExercise;
   kind: TrainingSetDraft["set_kind"];
   setNumber: number;
+  prescription: TrainingWorkingSetPrescription;
   saving: boolean;
   onSave: (draft: TrainingSetDraft) => Promise<SaveResult>;
 }) {
   const [load, setLoad] = useState("");
   const [reps, setReps] = useState("");
-  const [rir, setRir] = useState(kind === "working" ? String(exercise.rirTarget) : "");
+  const [rir, setRir] = useState(kind === "working" ? initialRir(prescription) : "");
   const [error, setError] = useState<string | null>(null);
 
   async function submit() {
@@ -68,10 +100,10 @@ function TrainingSetForm({
     setError(null);
     const result = await onSave(draft);
     if (!result.success) return setError(result.message || "Set could not be saved. Try again.");
-    setLoad(""); setReps(""); setRir(kind === "working" ? String(exercise.rirTarget) : "");
+    setLoad(""); setReps(""); setRir(kind === "working" ? initialRir(prescription) : "");
   }
 
-  return <div className="mt-3 rounded-xl border border-white/[0.08] bg-black/15 p-3"><div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs font-bold tracking-wide text-zinc-300">{kind === "warmup" ? "WARM-UP" : "WORKING"} SET {setNumber}</p>{kind === "working" ? <span className="text-xs text-zinc-500">Target {exercise.rirTarget} RIR</span> : null}</div><div className="grid grid-cols-3 gap-2"><LoadField loggingUnit={exercise.loggingUnit} value={load} onChange={setLoad} /><label className="block text-[10px] font-bold tracking-wide text-zinc-500">REPS<input aria-label={`${kind} set ${setNumber} reps`} value={reps} onChange={(event) => setReps(event.target.value)} type="number" min="1" max="200" step="1" inputMode="numeric" className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60" /></label><label className="block text-[10px] font-bold tracking-wide text-zinc-500">RIR<input aria-label={`${kind} set ${setNumber} RIR`} value={rir} onChange={(event) => setRir(event.target.value)} type="number" min="0" max="10" step="0.5" inputMode="decimal" className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60" /></label></div>{error ? <p role="alert" className="mt-2 text-xs text-red-300">{error}</p> : null}<Button loading={saving} onClick={submit} className="mt-3 w-full">Save {kind === "warmup" ? "warm-up" : "working"} set</Button></div>;
+  return <div className="mt-3 rounded-xl border border-white/[0.08] bg-black/15 p-3"><div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs font-bold tracking-wide text-zinc-300">{kind === "warmup" ? "WARM-UP" : "WORKING"} SET {setNumber}</p>{kind === "working" ? <span className="text-xs text-zinc-500">{repsText(prescription)} · {effortText(prescription)} · {restText(prescription.restMinSeconds, prescription.restMaxSeconds)}</span> : null}</div>{kind === "working" && (prescription.loadInstruction || prescription.techniqueInstruction) ? <div className="mb-3 rounded-lg border border-sky-300/15 bg-sky-300/[0.04] px-3 py-2 text-xs leading-5 text-sky-50">{prescription.loadInstruction ? <p>{prescription.loadInstruction}</p> : null}{prescription.techniqueInstruction ? <p className={prescription.loadInstruction ? "mt-1" : ""}>{prescription.techniqueInstruction}</p> : null}</div> : null}<div className="grid grid-cols-3 gap-2"><LoadField loggingUnit={exercise.loggingUnit} value={load} onChange={setLoad} /><label className="block text-[10px] font-bold tracking-wide text-zinc-500">REPS<input aria-label={`${kind} set ${setNumber} reps`} value={reps} onChange={(event) => setReps(event.target.value)} type="number" min="1" max="200" step="1" inputMode="numeric" className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60" /></label><label className="block text-[10px] font-bold tracking-wide text-zinc-500">RIR<input aria-label={`${kind} set ${setNumber} RIR`} value={rir} onChange={(event) => setRir(event.target.value)} type="number" min="0" max="10" step="0.5" inputMode="decimal" className="mt-1 h-11 w-full rounded-lg border border-white/10 bg-white/[0.04] px-2 text-base font-semibold text-white outline-none focus:border-lime-300/60" /></label></div>{error ? <p role="alert" className="mt-2 text-xs text-red-300">{error}</p> : null}<Button loading={saving} onClick={submit} className="mt-3 w-full">Save {kind === "warmup" ? "warm-up" : "working"} set</Button></div>;
 }
 
 function RebuiltWorkoutExerciseCard({
@@ -126,11 +158,14 @@ function RebuiltWorkoutExerciseCard({
     cancelPending();
   }
 
-  return <Card className="p-4 sm:p-5"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] font-bold tracking-[0.15em] text-zinc-500">EXERCISE {exercise.orderIndex}</p><h2 className="mt-1 truncate text-lg font-semibold tracking-tight text-white">{exercise.exerciseNameSnapshot}</h2><p className="mt-1 text-sm text-zinc-400">{exercise.targetSets} × {exercise.repMin}–{exercise.repMax} reps · RIR {exercise.rirTarget} · {restText(exercise.restSeconds)}</p></div><Badge className={complete ? "" : "border-white/10 bg-white/[0.05] text-zinc-400"}>{working.length}/{exercise.targetSets} WORKING</Badge></div>
+  const nextWorkingPrescription = prescriptionFor(exercise, working.length + 1);
+  return <Card className="p-4 sm:p-5"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] font-bold tracking-[0.15em] text-zinc-500">EXERCISE {exercise.orderIndex}</p><h2 className="mt-1 truncate text-lg font-semibold tracking-tight text-white">{exercise.prescriptionLabel || exercise.exerciseNameSnapshot}</h2><p className="mt-1 text-sm text-zinc-400">{exercise.targetSets} prescribed working sets</p></div><Badge className={complete ? "" : "border-white/10 bg-white/[0.05] text-zinc-400"}>{working.length}/{exercise.targetSets} WORKING</Badge></div>
+    {exercise.executionCue ? <p className="mt-3 rounded-xl border border-lime-300/10 bg-lime-300/[0.04] px-3 py-2 text-sm leading-6 text-lime-50"><span className="font-semibold">Cue: </span>{exercise.executionCue}</p> : null}
+    {exercise.workingSetPrescriptions.length ? <ol className="mt-3 space-y-2">{exercise.workingSetPrescriptions.map((item) => <li key={item.setNumber} className="rounded-lg border border-white/[0.07] bg-black/15 px-3 py-2 text-xs leading-5 text-zinc-300"><span className="font-semibold text-zinc-100">Set {item.setNumber}: {repsText(item)} · {effortText(item)} · {restText(item.restMinSeconds, item.restMaxSeconds)}</span>{item.loadInstruction ? <p>{item.loadInstruction}</p> : null}{item.techniqueInstruction ? <p className={item.loadInstruction ? "mt-1 text-sky-100" : "text-sky-100"}>{item.techniqueInstruction}</p> : null}</li>)}</ol> : null}
     {exercise.alternatives.length > 1 ? <div className="mt-4"><label className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">ACTUAL EXERCISE PERFORMED<select aria-label={`Actual exercise for ${exercise.exerciseNameSnapshot}`} disabled={hasLoggedSets || !onSelectAlternative || confirming} value={selectedAlternative?.id || ""} onChange={(event) => requestAlternative(event.target.value)} className="mt-1 h-11 w-full rounded-xl border border-white/10 bg-black/20 px-3 text-sm text-white outline-none focus:border-lime-300/60 disabled:cursor-not-allowed disabled:opacity-60">{exercise.alternatives.map((alternative) => <option value={alternative.id} key={alternative.id}>{alternative.exercise.displayName}{alternative.isDefault ? " · default" : ""}</option>)}</select></label><p className="mt-1.5 text-xs leading-5 text-zinc-500">{hasLoggedSets ? "Exercise selection is locked after the first set so performance history remains exercise-specific." : "Changing an exercise requires confirmation and records the actual exercise performed."}</p>{pendingAlternative ? <div className="mt-3 rounded-xl border border-sky-300/20 bg-sky-300/[0.05] p-3"><p className="text-sm font-semibold text-sky-100">Confirm {pendingAlternative.exercise.displayName}</p><p className="mt-1 text-xs leading-5 text-zinc-400">Your original prescription stays in the audit trail. This change applies only to this session unless you explicitly save a future preference.</p><label className="mt-3 block text-[10px] font-bold tracking-wide text-zinc-400">REASON<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={400} placeholder="For example: machine unavailable" className="mt-1 min-h-20 w-full rounded-lg border border-white/10 bg-black/20 p-2 text-sm text-white outline-none focus:border-sky-300/60" /></label><label className="mt-3 flex min-h-11 items-center gap-2 text-sm text-zinc-300"><input type="checkbox" checked={saveAsPreference} onChange={(event) => setSaveAsPreference(event.target.checked)} /> Use this alternative for this role in future sessions</label><div className="mt-3 flex flex-wrap gap-2"><Button loading={confirming} onClick={confirmAlternative}>Confirm substitution</Button><Button variant="secondary" disabled={confirming} onClick={cancelPending}>Cancel</Button></div></div> : null}{selectionError ? <p role="alert" className="mt-2 text-xs text-red-300">{selectionError}</p> : null}</div> : null}
     <div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-xl border border-white/[0.07] bg-black/15 p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">WARM-UPS</p>{warmups.length ? <div className="mt-2 space-y-1.5">{warmups.map((set) => <p key={set.id || `warmup-${set.set_number}`} className="text-sm text-zinc-300">{formatTrainingSet(set, exercise.loggingUnit)}</p>)}</div> : <p className="mt-2 text-sm text-zinc-500">Optional; excluded from PRs and progression.</p>}</div><div className="rounded-xl border border-lime-300/10 bg-lime-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-lime-200">WORKING SETS</p>{working.length ? <div className="mt-2 space-y-1.5">{working.map((set) => <p key={set.id || `working-${set.set_number}`} className="text-sm text-zinc-200">{formatTrainingSet(set, exercise.loggingUnit)}</p>)}</div> : <p className="mt-2 text-sm text-zinc-500">These sets drive exercise history and progression.</p>}</div></div>
     {previous.length ? <div className="mt-4 rounded-xl border border-sky-300/15 bg-sky-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-sky-100">PREVIOUS · {exercise.exerciseNameSnapshot.toUpperCase()}</p><p className="mt-2 text-sm text-zinc-300">{previous.map((set) => formatTrainingSet(set, exercise.loggingUnit)).join(" · ")}</p></div> : <p className="mt-4 text-sm text-zinc-500">No previous working performance for this exact exercise yet.</p>}
-    {!complete ? <div className="mt-4 grid gap-3 lg:grid-cols-2"><TrainingSetForm exercise={exercise} kind="warmup" setNumber={warmups.length + 1} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /><TrainingSetForm exercise={exercise} kind="working" setNumber={working.length + 1} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /></div> : <p className="mt-4 rounded-xl border border-lime-300/15 bg-lime-300/[0.07] px-3 py-2 text-sm font-medium text-lime-100">Working prescription complete.</p>}</Card>;
+    {!complete ? <div className="mt-4 grid gap-3 lg:grid-cols-2"><TrainingSetForm exercise={exercise} kind="warmup" setNumber={warmups.length + 1} prescription={prescriptionFor(exercise, warmups.length + 1)} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /><TrainingSetForm key={`working-${working.length + 1}`} exercise={exercise} kind="working" setNumber={working.length + 1} prescription={nextWorkingPrescription} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /></div> : <p className="mt-4 rounded-xl border border-lime-300/15 bg-lime-300/[0.07] px-3 py-2 text-sm font-medium text-lime-100">Working prescription complete.</p>}</Card>;
 }
 
 export function RebuiltWorkoutEngine({
@@ -173,7 +208,10 @@ export function RebuiltWorkoutEngine({
       setLogs((current) => [...current.filter((log) => !(log.sessionExerciseId === sessionExerciseId && log.set_kind === result.saved?.set_kind && log.set_number === result.saved?.set_number)), result.saved!]);
       onSetSaved?.(result.saved);
       const exercise = sessionExercises.find((item) => item.id === sessionExerciseId);
-      if (exercise && draft.set_kind === "working") setTimer({ label: exercise.exerciseNameSnapshot, seconds: exercise.restSeconds });
+      if (exercise && draft.set_kind === "working") {
+        const prescription = prescriptionFor(exercise, draft.set_number);
+        if (prescription.restMinSeconds !== null && prescription.restMinSeconds === prescription.restMaxSeconds) setTimer({ label: exercise.prescriptionLabel || exercise.exerciseNameSnapshot, seconds: prescription.restMinSeconds });
+      }
     }
     return result;
   }

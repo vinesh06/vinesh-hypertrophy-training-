@@ -34,8 +34,6 @@ export function LoginForm() {
     try {
       const { error: signInError } = await createClient().auth.signInWithPassword({ email: String(data.get("email")), password: String(data.get("password")) });
       if (signInError) throw signInError;
-      const { error: programError } = await createClient().rpc("bootstrap_hypertrophy_program");
-      if (programError) throw programError;
       persistTrainingTimeZone(); router.replace(search.get("next") || "/app"); router.refresh();
     } catch (reason) { setError(authError(reason, "login")); }
     finally { setLoading(false); }
@@ -57,8 +55,6 @@ export function SignupForm() {
       const { data: authData, error: signUpError } = await createClient().auth.signUp({ email: String(data.get("email")), password, options: { data: { display_name: String(data.get("displayName")) } } });
       if (signUpError) throw signUpError;
       if (authData.session) {
-        const { error: programError } = await createClient().rpc("bootstrap_hypertrophy_program");
-        if (programError) throw programError;
         persistTrainingTimeZone(); router.replace("/app"); router.refresh();
       } else setError("Your account was created, but automatic sign-in is unavailable. Please check the Supabase email confirmation setting.");
     } catch (reason) { setError(authError(reason, "signup")); }

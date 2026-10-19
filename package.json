@@ -4,11 +4,12 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
     "validate:training-foundation": "node scripts/validate-training-foundation.mjs",
     "test:training-rebuild": "node --test scripts/training-rebuild.test.mjs",
+    "validate:v2-programme": "node scripts/validate-v2-programme.mjs",
     "validate:training-foundation:postgres": "bash scripts/validate-training-foundation-postgres.sh",
     "validate:training-rebuild:local": "node scripts/validate-local-rebuild-integration.mjs"
   },
