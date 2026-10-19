@@ -34,6 +34,14 @@ The approved V2 split has five training days:
 
 `/app/v2-preview` renders this canonical definition locally for review and makes no Supabase reads or writes. It does not establish that V2 is installed, active, or available in the database-backed workout routes.
 
+For local UI-only rehearsal, `/v2-mock-workout` renders the existing rebuilt workout engine with canonical V2 data held only in page memory. It never imports a Supabase client or the live workout adapter. The route is unavailable unless it is explicitly enabled for the local dev process:
+
+```bash
+V2_MOCK_WORKOUT=1 npm run dev
+```
+
+Open `http://localhost:3000/v2-mock-workout`, choose a weekday, and start a mock session. Reloading the browser or selecting **Reset all mock state** discards all mock data; this route does not test Supabase RPC, RLS, triggers, or hosted history.
+
 The canonical hosted V2 forward migration is `0014_vinesh_hypertrophy_v2_forward.sql`. It was applied once to the reviewed hosted target without backfilling historical migration-ledger entries; do not replay it. `0013_vinesh_hypertrophy_v2.sql` is retained as the historical proposal/fixture from which the forward delta was derived. A legacy or other rebuilt programme must never be treated as V2 merely because it is active.
 
 ## Stack and architecture
