@@ -32,8 +32,6 @@ The approved V2 split has five training days:
 | Saturday | Specialization |
 | Sunday | Rest |
 
-`/app/v2-preview` renders this canonical definition locally for review and makes no Supabase reads or writes. It does not establish that V2 is installed, active, or available in the database-backed workout routes.
-
 For local UI-only rehearsal, `/v2-mock-workout` renders the existing rebuilt workout engine with canonical V2 data held only in page memory. It never imports a Supabase client or the live workout adapter. The route is unavailable unless it is explicitly enabled for the local dev process:
 
 ```bash
