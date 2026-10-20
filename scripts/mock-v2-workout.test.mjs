@@ -68,12 +68,13 @@ test("mock set saves upsert, substitutions preserve originals, and post-log subs
   assert.deepEqual(store.sessionFor(lowerA.slot.id)?.originals[exercise.id], original);
 
   const first = store.saveSet(exercise.id, draftFor(exercise, 1));
-  const retried = store.saveSet(exercise.id, { ...draftFor(exercise, 1), reps: 11 });
+  const retried = store.saveSet(exercise.id, { ...draftFor(exercise, 1), reps: 11, notes: "Corrected after logging" });
   assert.equal(first.success, true);
   assert.equal(retried.success, true);
   const logs = store.sessionFor(lowerA.slot.id)?.logs.filter((log) => log.sessionExerciseId === exercise.id) || [];
   assert.equal(logs.length, 1);
   assert.equal(logs[0].reps, 11);
+  assert.equal(logs[0].notes, "Corrected after logging");
   assert.deepEqual(store.substitute(exercise.id, alternative), {
     success: false,
     message: "Exercise selection cannot change after sets have been logged.",

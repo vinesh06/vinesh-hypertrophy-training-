@@ -780,3 +780,19 @@ test("set formatting identifies the actual logging semantics", () => {
   assert.equal(formatTrainingSet({ ...workingExternal, load_kg: null }, "bodyweight"), "Bodyweight × 10 · 2 RIR");
   assert.equal(formatTrainingSet({ ...workingExternal, load_kg: null, assistance_kg: 30 }, "assistance_kg"), "30 kg assistance × 10 · 2 RIR");
 });
+
+test("active rebuilt-session set edits reuse the guarded upsert without restarting rest", async () => {
+  const engine = await readFile(new URL("../src/components/workout/rebuilt-workout-engine.tsx", import.meta.url), "utf8");
+  const adapter = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
+  const foundation = await readFile(new URL("../supabase/migrations/0010_training_rebuild_foundation.sql", import.meta.url), "utf8");
+
+  assert.match(engine, /initialSet=\{set\}/);
+  assert.match(engine, /onSave=\{\(draft\) => onSaveSet\(exercise\.id, draft, false\)\}/);
+  assert.match(engine, /if \(completedSession\) return \{ success: false, message: "This completed workout can no longer be edited\." \}/);
+  assert.match(adapter, /p_notes: draft\.notes \?\? null/);
+
+  const saveFunction = foundation.slice(foundation.indexOf("create or replace function public.save_training_set_log("), foundation.indexOf("create or replace function public.delete_training_set_log("));
+  assert.match(saveFunction, /session\.user_id = v_user_id/);
+  assert.match(saveFunction, /session\.completed_at is null/);
+  assert.match(saveFunction, /on conflict on constraint training_set_logs_one_set_per_kind do update/);
+});

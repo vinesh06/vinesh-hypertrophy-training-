@@ -400,7 +400,7 @@ export async function saveRebuiltSet(
     p_assistance_kg: draft.assistance_kg,
     p_reps: draft.reps,
     p_rir_actual: draft.rir_actual,
-    p_notes: null,
+    p_notes: draft.notes ?? null,
   });
   if (error) return databaseFailure(error);
   const row = asRecord(Array.isArray(data) ? data[0] : data);
