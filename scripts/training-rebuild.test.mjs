@@ -13,6 +13,8 @@ import {
   resolveScheduledTrainingSlot,
   rebuiltPrimaryExternalLoadVolume,
   validateSubstitutionConfirmation,
+  validateRebuiltSessionSubstitutionRequest,
+  createTrainingRequestId,
   validateTrainingSetDraft,
   VINESH_HYPERTROPHY_V2_PROGRAMME_NAME,
   classifyV2ProgrammeSelection,
@@ -773,6 +775,38 @@ test("substitution confirmation requires a reason, current revision, UUID retry 
   assert.match(validateSubstitutionConfirmation({ ...valid, expectedRevision: -1 }), /Refresh/);
   assert.match(validateSubstitutionConfirmation({ ...valid, requestId: "retry" }), /safe substitution/);
   assert.match(validateSubstitutionConfirmation({ ...valid, saveAsPreference: "yes" }), /preference/);
+});
+
+test("substitution requests retain internal IDs, reject invalid IDs before RPC, and use secure UUID retry keys", () => {
+  const confirmation = { reason: "Rack unavailable", expectedRevision: 0, requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", saveAsPreference: false };
+  const request = {
+    sessionExerciseId: "11111111-1111-4111-8111-111111111111",
+    trainingSlotExerciseId: "22222222-2222-4222-8222-222222222222",
+    confirmation,
+  };
+  assert.equal(validateRebuiltSessionSubstitutionRequest(request), null);
+  assert.match(validateRebuiltSessionSubstitutionRequest({ ...request, sessionExerciseId: "" }), /session exercise/);
+  assert.match(validateRebuiltSessionSubstitutionRequest({ ...request, trainingSlotExerciseId: "not-an-id" }), /alternative/);
+  assert.match(validateRebuiltSessionSubstitutionRequest({ ...request, confirmation: { ...confirmation, requestId: "" } }), /safe substitution/);
+  assert.equal(createTrainingRequestId(null), "");
+  assert.match(createTrainingRequestId({ randomUUID: () => confirmation.requestId }), /^[0-9a-f-]{36}$/i);
+  const fallback = createTrainingRequestId({ getRandomValues: (bytes) => { bytes.fill(0); return bytes; } });
+  assert.match(fallback, /^00000000-0000-4000-8000-000000000000$/);
+});
+
+test("rebuilt substitution forwards the guarded session and programme-option IDs to the audited RPC", async () => {
+  const adapter = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
+  const engine = await readFile(new URL("../src/components/workout/rebuilt-workout-engine.tsx", import.meta.url), "utf8");
+  const proposal = await readFile(new URL("../supabase/proposals/0014_vinesh_hypertrophy_v2_forward.sql", import.meta.url), "utf8");
+  assert.match(adapter, /validateRebuiltSessionSubstitutionRequest\(\{/);
+  assert.match(adapter, /p_training_session_exercise_id: sessionExerciseId/);
+  assert.match(adapter, /p_selected_training_slot_exercise_id: trainingSlotExerciseId/);
+  assert.match(engine, /const nextRequestId = createTrainingRequestId\(\)/);
+  assert.match(engine, /required for the session audit/);
+  const functionBody = proposal.slice(proposal.indexOf("create or replace function public.confirm_training_session_substitution("), proposal.indexOf("-- Do not revoke or alter unrelated grants"));
+  assert.match(functionBody, /s\.user_id = v_user_id and s\.completed_at is null/);
+  assert.match(functionBody, /selected\.id = p_selected_training_slot_exercise_id/);
+  assert.match(functionBody, /selected\.training_slot_id = s\.training_slot_id and selected\.role_key = current_option\.role_key/);
 });
 
 test("set formatting identifies the actual logging semantics", () => {

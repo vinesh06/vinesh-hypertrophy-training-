@@ -257,6 +257,40 @@ export function validateSubstitutionConfirmation(confirmation) {
   return null;
 }
 
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The substitution audit RPC needs both the persisted session-exercise row and
+ * the permitted programme-option row. These identifiers are internal UI data,
+ * never fields the athlete should have to provide.
+ */
+export function validateRebuiltSessionSubstitutionRequest({
+  sessionExerciseId,
+  trainingSlotExerciseId,
+  confirmation,
+}) {
+  if (typeof sessionExerciseId !== "string" || !uuidPattern.test(sessionExerciseId))
+    return "The active session exercise is unavailable. Refresh the workout and try again.";
+  if (typeof trainingSlotExerciseId !== "string" || !uuidPattern.test(trainingSlotExerciseId))
+    return "That exercise alternative is unavailable. Refresh the workout and choose it again.";
+  return validateSubstitutionConfirmation(confirmation);
+}
+
+/**
+ * Request IDs make a retry of the same confirmed swap idempotent. Use only
+ * browser cryptographic randomness; an insecure fallback would weaken the
+ * audit trail and could collide with another confirmation.
+ */
+export function createTrainingRequestId(cryptoApi = globalThis.crypto) {
+  if (typeof cryptoApi?.randomUUID === "function") return cryptoApi.randomUUID();
+  if (typeof cryptoApi?.getRandomValues !== "function") return "";
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function formatTrainingSet(set, loggingUnit) {
   const effort = set.rir_actual === null ? "" : ` · ${set.rir_actual} RIR`;
   if (loggingUnit === "bodyweight") return `Bodyweight × ${set.reps}${effort}`;

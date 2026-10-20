@@ -18,7 +18,7 @@ import type {
   TrainingWorkingSetPrescription,
 } from "./training-rebuild-types";
 import { historicalWorkoutPayload, validateHistoricalWorkoutSubmission } from "./historical-workout-logic.mjs";
-import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, classifyV2ProgrammeSelection } from "./training-rebuild-logic.mjs";
+import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, classifyV2ProgrammeSelection, validateRebuiltSessionSubstitutionRequest } from "./training-rebuild-logic.mjs";
 
 /**
  * The 0010 tables are deliberately kept separate from the legacy generated
@@ -373,6 +373,12 @@ export async function confirmRebuiltSessionSubstitution(
   trainingSlotExerciseId: string,
   confirmation: { reason: string; expectedRevision: number; requestId: string; saveAsPreference: boolean },
 ): Promise<RebuiltDataResult<{ exerciseId: string; exerciseNameSnapshot: string; selectionRevision: number }>> {
+  const validationError = validateRebuiltSessionSubstitutionRequest({
+    sessionExerciseId,
+    trainingSlotExerciseId,
+    confirmation,
+  });
+  if (validationError) return failure(validationError);
   const { data, error } = await client.rpc("confirm_training_session_substitution", {
     p_training_session_exercise_id: sessionExerciseId,
     p_selected_training_slot_exercise_id: trainingSlotExerciseId,
