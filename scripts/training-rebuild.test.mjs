@@ -372,9 +372,10 @@ test("rebuilt muscle rows exclude invalid input and preserve direct and secondar
   assert.match(page, /isRebuiltTrainingRolloutEnabled\(\)/);
   assert.match(page, /supabase\.rpc\("training_muscle_volume"/);
   assert.match(page, /supabase\.rpc\("training_completed_sessions", \{ p_from: null, p_to: null \}\)/);
-  assert.match(page, /LEGACY PROGRAMME/);
-  assert.match(page, /REBUILT PROGRAMME/);
-  assert.doesNotMatch(page, /weeklyRows=.*rebuiltRows/);
+  assert.match(page, /title="Muscle Progress"/);
+  assert.doesNotMatch(page, /analytics_muscle_weekly|analytics_muscle_exercise_sessions|components\/muscles\/muscle-progress/);
+  assert.doesNotMatch(page, /LEGACY PROGRAMME|Legacy muscle progress|REBUILT PROGRAMME|Rebuilt muscle progress/);
+  assert.match(page, /training_muscle_volume", rebuiltMuscleWeekWindow\(initialWeek\)/);
   const proposal = await readFile(new URL("../supabase/proposals/0012_historical_training_sessions.sql", import.meta.url), "utf8");
   assert.match(proposal, /set_log\.set_kind = 'working'/);
 });
