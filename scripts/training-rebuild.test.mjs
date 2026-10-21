@@ -22,7 +22,7 @@ import {
   classifyV2ProgrammeSelection,
 } from "../src/lib/training-rebuild-logic.mjs";
 import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
-import { rebuiltMuscleWeekRows, rebuiltMuscleWeekStarts, rebuiltMuscleWeekWindow } from "../src/lib/rebuilt-muscle-progress-logic.mjs";
+import { describeMuscleAnalyticsError, rebuiltMuscleWeekRows, rebuiltMuscleWeekStarts, rebuiltMuscleWeekWindow } from "../src/lib/rebuilt-muscle-progress-logic.mjs";
 import { historicalSubmissionFingerprint, historicalWorkoutPayload, validateHistoricalOccurrenceDate, validateHistoricalWorkoutSubmission } from "../src/lib/historical-workout-logic.mjs";
 import {
   isLegacyWorkoutDayComplete,
@@ -335,7 +335,7 @@ test("muscle credit excludes warmups and keeps direct/secondary contribution sep
 });
 
 test("rebuilt muscle weeks derive from persisted actual workout dates across history", async () => {
-  assert.deepEqual(rebuiltMuscleWeekWindow("2026-10-12"), { weekStart: "2026-10-12", from: "2026-10-12", to: "2026-10-18" });
+  assert.deepEqual(rebuiltMuscleWeekWindow("2026-10-12"), { p_from: "2026-10-12", p_to: "2026-10-18" });
   assert.deepEqual(rebuiltMuscleWeekStarts("2026-10-12", [
     { scheduled_for: "2026-10-14" },
     { scheduled_for: "2026-08-11" },
@@ -345,6 +345,18 @@ test("rebuilt muscle weeks derive from persisted actual workout dates across his
   const proposal = await readFile(new URL("../supabase/proposals/0012_historical_training_sessions.sql", import.meta.url), "utf8");
   assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\) >= p_from/);
   assert.match(proposal, /coalesce\(session\.occurred_on, session\.scheduled_for\) <= p_to/);
+  assert.match(proposal, /training_muscle_volume\(p_from date default null, p_to date default null\)/);
+  const volumeFunction = proposal.slice(proposal.indexOf("create or replace function public.training_muscle_volume"), proposal.indexOf("create or replace function public.training_completed_sessions"));
+  assert.match(volumeFunction, /session\.user_id = auth\.uid\(\)/);
+  assert.match(volumeFunction, /session\.completed_at is not null/);
+  assert.match(volumeFunction, /set_log\.set_kind = 'working'/);
+  assert.match(volumeFunction, /mapping\.contribution/);
+});
+
+test("muscle analytics failures remain distinguishable from successful empty results", () => {
+  assert.equal(describeMuscleAnalyticsError({ code: "PGRST202", message: "Function signature was not found" }), "PGRST202: Function signature was not found");
+  assert.equal(describeMuscleAnalyticsError({ code: "42501", message: "" }), "42501");
+  assert.match(describeMuscleAnalyticsError(null), /failed without an error message/);
 });
 
 test("rebuilt muscle rows exclude invalid input and preserve direct and secondary credit without legacy merging", async () => {

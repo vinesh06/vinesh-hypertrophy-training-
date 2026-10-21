@@ -11,7 +11,15 @@ function addDays(dateKey, days) {
  * coalesce(occurred_on, scheduled_for), never completed_at.
  */
 export function rebuiltMuscleWeekWindow(weekStart) {
-  return { weekStart, from: weekStart, to: addDays(weekStart, 6) };
+  return { p_from: weekStart, p_to: addDays(weekStart, 6) };
+}
+
+/** Keep database failures visibly distinct from a successful empty result. */
+export function describeMuscleAnalyticsError(error) {
+  const value = error && typeof error === "object" ? error : {};
+  const code = typeof value.code === "string" ? value.code.trim() : "";
+  const message = typeof value.message === "string" ? value.message.trim() : "";
+  return [code, message].filter(Boolean).join(": ") || "The analytics query failed without an error message.";
 }
 
 function mondayForDate(dateKey) {
