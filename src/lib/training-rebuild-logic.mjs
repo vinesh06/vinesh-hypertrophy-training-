@@ -46,6 +46,20 @@ export function isWorkingPrescriptionComplete(sets, targetSets) {
   return partitionTrainingSets(sets).working.length >= targetSets;
 }
 
+/** A skipped exercise resolves the session checklist without becoming training data. */
+export function isTrainingSessionExerciseResolved(exercise, sets) {
+  return Boolean(exercise?.skippedAt) || isWorkingPrescriptionComplete(sets, exercise?.targetSets || 0);
+}
+
+/** Client-side feedback only. The authenticated skip RPC remains authoritative. */
+export function validateTrainingSessionExerciseSkip({ isSkipped, reason }) {
+  if (typeof isSkipped !== "boolean") return "Choose whether to skip this exercise.";
+  if (isSkipped && typeof reason !== "string") return "Enter a valid skip reason or leave it blank.";
+  if (typeof reason === "string" && reason.trim().length > 400) return "Keep the skip reason to 400 characters or fewer.";
+  if (!isSkipped && reason !== null && reason !== undefined && reason !== "") return "A reason can only be saved when skipping an exercise.";
+  return null;
+}
+
 export function pickSlotAlternative(alternatives, selectedId) {
   return (
     alternatives.find((alternative) => alternative.id === selectedId) ||

@@ -60,6 +60,8 @@ export type TrainingSetLog = {
 export type TrainingSessionExercise = {
   id: string;
   selectionRevision: number;
+  skippedAt: string | null;
+  skippedReason: string | null;
   orderIndex: number;
   roleKey: string;
   exerciseId: string;

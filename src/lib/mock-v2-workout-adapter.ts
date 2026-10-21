@@ -68,6 +68,8 @@ export function createMockV2Session(plan: MockV2SlotPlan): MockV2Session {
     return {
       id,
       selectionRevision: 0,
+      skippedAt: null,
+      skippedReason: null,
       orderIndex: selected.orderIndex,
       roleKey,
       exerciseId: selected.exercise.id,

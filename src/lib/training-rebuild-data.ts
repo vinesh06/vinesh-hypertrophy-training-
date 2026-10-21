@@ -18,7 +18,7 @@ import type {
   TrainingWorkingSetPrescription,
 } from "./training-rebuild-types";
 import { historicalWorkoutPayload, validateHistoricalWorkoutSubmission } from "./historical-workout-logic.mjs";
-import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, classifyV2ProgrammeSelection, validateRebuiltSessionSubstitutionRequest } from "./training-rebuild-logic.mjs";
+import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, classifyV2ProgrammeSelection, validateRebuiltSessionSubstitutionRequest, validateTrainingSessionExerciseSkip } from "./training-rebuild-logic.mjs";
 
 /**
  * The 0010 tables are deliberately kept separate from the legacy generated
@@ -304,7 +304,7 @@ export async function loadRebuiltSession(
 
   const { data: exerciseRows, error: exerciseError } = await client
     .from("training_session_exercises")
-    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions, exercise_library!exercise_id(logging_unit)")
+    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, skipped_at, skipped_reason, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions, exercise_library!exercise_id(logging_unit)")
     .eq("training_session_id", sessionId)
     .order("order_index");
   if (exerciseError) return databaseFailure(exerciseError);
@@ -326,6 +326,8 @@ export async function loadRebuiltSession(
       return {
         id: text(row.id),
         selectionRevision: number(row.selection_revision),
+        skippedAt: nullableText(row.skipped_at),
+        skippedReason: nullableText(row.skipped_reason),
         orderIndex: number(row.order_index),
         roleKey,
         exerciseId: text(row.exercise_id),
@@ -412,6 +414,25 @@ export async function saveRebuiltSet(
   const row = asRecord(Array.isArray(data) ? data[0] : data);
   if (!row.id) return failure("The set could not be saved.");
   return { data: setFromRow(row), error: null };
+}
+
+export async function setRebuiltSessionExerciseSkipped(
+  client: RebuiltTrainingClient,
+  sessionExerciseId: string,
+  isSkipped: boolean,
+  reason: string | null,
+): Promise<RebuiltDataResult<{ skippedAt: string | null; skippedReason: string | null }>> {
+  const validationError = validateTrainingSessionExerciseSkip({ isSkipped, reason });
+  if (validationError) return failure(validationError);
+  const { data, error } = await client.rpc("set_training_session_exercise_skipped", {
+    p_training_session_exercise_id: sessionExerciseId,
+    p_is_skipped: isSkipped,
+    p_reason: isSkipped ? reason?.trim() || null : null,
+  });
+  if (error) return databaseFailure(error);
+  const row = asRecord(Array.isArray(data) ? data[0] : data);
+  if (!row.id) return failure("The exercise skip state could not be saved.");
+  return { data: { skippedAt: nullableText(row.skipped_at), skippedReason: nullableText(row.skipped_reason) }, error: null };
 }
 
 export async function deleteRebuiltSet(

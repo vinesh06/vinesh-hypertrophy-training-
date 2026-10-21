@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ProgressBar } from "@/components/ui/progress-bar";
-import { applyTrainingAlternative, createTrainingRequestId, formatTrainingSet, isWorkingPrescriptionComplete, partitionTrainingSets, validateSubstitutionConfirmation, validateTrainingSetDraft } from "@/lib/training-rebuild-logic.mjs";
+import { applyTrainingAlternative, createTrainingRequestId, formatTrainingSet, isTrainingSessionExerciseResolved, isWorkingPrescriptionComplete, partitionTrainingSets, validateSubstitutionConfirmation, validateTrainingSetDraft } from "@/lib/training-rebuild-logic.mjs";
 import type { TrainingAlternative, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog, TrainingWorkingSetPrescription } from "@/lib/training-rebuild-types";
 import { RestTimer } from "./rest-timer";
 
@@ -127,6 +127,7 @@ function RebuiltWorkoutExerciseCard({
   saving,
   sessionActive,
   onSaveSet,
+  onSetSkipped,
   onSelectAlternative,
 }: {
   exercise: TrainingSessionExercise;
@@ -135,10 +136,12 @@ function RebuiltWorkoutExerciseCard({
   saving: boolean;
   sessionActive: boolean;
   onSaveSet: (sessionExerciseId: string, draft: TrainingSetDraft, startRestTimer?: boolean) => Promise<SaveResult>;
+  onSetSkipped?: (sessionExerciseId: string, isSkipped: boolean, reason: string | null) => Promise<SaveResult>;
   onSelectAlternative?: (sessionExerciseId: string, alternative: TrainingAlternative, confirmation: SubstitutionConfirmation) => Promise<SaveResult & { selectionRevision?: number }>;
 }) {
   const { warmups, working } = partitionTrainingSets(logs);
   const complete = isWorkingPrescriptionComplete(logs, exercise.targetSets);
+  const skipped = Boolean(exercise.skippedAt);
   const selectedAlternative = exercise.alternatives.find((alternative) => alternative.exercise.id === exercise.exerciseId);
   const hasLoggedSets = logs.length > 0;
   const [selectionError, setSelectionError] = useState<string | null>(null);
@@ -148,6 +151,10 @@ function RebuiltWorkoutExerciseCard({
   const [requestId, setRequestId] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [editingSetKey, setEditingSetKey] = useState<string | null>(null);
+  const [skipReason, setSkipReason] = useState("");
+  const [skipRequested, setSkipRequested] = useState(false);
+  const [confirmingSkip, setConfirmingSkip] = useState(false);
+  const [skipError, setSkipError] = useState<string | null>(null);
 
   function requestAlternative(id: string) {
     const alternative = exercise.alternatives.find((item) => item.id === id);
@@ -181,6 +188,18 @@ function RebuiltWorkoutExerciseCard({
     cancelPending();
   }
 
+  async function saveSkip(isSkipped: boolean) {
+    if (!onSetSkipped) return;
+    setConfirmingSkip(true); setSkipError(null);
+    const result = await onSetSkipped(exercise.id, isSkipped, isSkipped ? skipReason : null);
+    setConfirmingSkip(false);
+    if (!result.success) {
+      setSkipError(result.message || "This exercise could not be updated.");
+      return;
+    }
+    setSkipReason(""); setSkipRequested(false);
+  }
+
   const nextWorkingPrescription = prescriptionFor(exercise, working.length + 1);
   function setKey(set: TrainingSetLog) {
     return `${set.set_kind}-${set.set_number}`;
@@ -193,13 +212,14 @@ function RebuiltWorkoutExerciseCard({
     }
     return <div className="flex min-h-11 items-center justify-between gap-2" key={set.id || key}><div><p className="text-sm text-zinc-200">{formatTrainingSet(set, exercise.loggingUnit)}</p>{set.notes ? <p className="mt-1 text-xs text-zinc-500">{set.notes}</p> : null}</div>{sessionActive ? <Button type="button" variant="ghost" className="shrink-0" disabled={saving} onClick={() => setEditingSetKey(key)}>Edit</Button> : null}</div>;
   }
-  return <Card className="p-4 sm:p-5"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] font-bold tracking-[0.15em] text-zinc-500">EXERCISE {exercise.orderIndex}</p><h2 className="mt-1 truncate text-lg font-semibold tracking-tight text-white">{exercise.prescriptionLabel || exercise.exerciseNameSnapshot}</h2><p className="mt-1 text-sm text-zinc-400">{exercise.targetSets} prescribed working sets</p></div><Badge className={complete ? "" : "border-white/10 bg-white/[0.05] text-zinc-400"}>{working.length}/{exercise.targetSets} WORKING</Badge></div>
+  const stateLabel = skipped ? "SKIPPED" : complete ? "COMPLETED" : hasLoggedSets ? "IN PROGRESS" : "NOT STARTED";
+  return <Card className="p-4 sm:p-5"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[10px] font-bold tracking-[0.15em] text-zinc-500">EXERCISE {exercise.orderIndex}</p><h2 className="mt-1 truncate text-lg font-semibold tracking-tight text-white">{exercise.prescriptionLabel || exercise.exerciseNameSnapshot}</h2><p className="mt-1 text-sm text-zinc-400">{exercise.targetSets} prescribed working sets</p></div><Badge className={skipped ? "border-amber-300/20 bg-amber-300/10 text-amber-100" : complete ? "" : "border-white/10 bg-white/[0.05] text-zinc-400"}>{stateLabel}</Badge></div>
     {exercise.executionCue ? <p className="mt-3 rounded-xl border border-lime-300/10 bg-lime-300/[0.04] px-3 py-2 text-sm leading-6 text-lime-50"><span className="font-semibold">Cue: </span>{exercise.executionCue}</p> : null}
     {exercise.workingSetPrescriptions.length ? <ol className="mt-3 space-y-2">{exercise.workingSetPrescriptions.map((item) => <li key={item.setNumber} className="rounded-lg border border-white/[0.07] bg-black/15 px-3 py-2 text-xs leading-5 text-zinc-300"><span className="font-semibold text-zinc-100">Set {item.setNumber}: {repsText(item)} · {effortText(item)} · {restText(item.restMinSeconds, item.restMaxSeconds)}</span>{item.loadInstruction ? <p>{item.loadInstruction}</p> : null}{item.techniqueInstruction ? <p className={item.loadInstruction ? "mt-1 text-sky-100" : "text-sky-100"}>{item.techniqueInstruction}</p> : null}</li>)}</ol> : null}
-    {exercise.alternatives.length > 1 ? <div className="mt-4"><label className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">ACTUAL EXERCISE PERFORMED<select aria-label={`Actual exercise for ${exercise.exerciseNameSnapshot}`} disabled={hasLoggedSets || !onSelectAlternative || confirming} value={selectedAlternative?.id || ""} onChange={(event) => requestAlternative(event.target.value)} className="mt-1 h-11 w-full rounded-xl border border-white/10 bg-black/20 px-3 text-sm text-white outline-none focus:border-lime-300/60 disabled:cursor-not-allowed disabled:opacity-60">{exercise.alternatives.map((alternative) => <option value={alternative.id} key={alternative.id}>{alternative.exercise.displayName}{alternative.isDefault ? " · default" : ""}</option>)}</select></label><p className="mt-1.5 text-xs leading-5 text-zinc-500">{hasLoggedSets ? "Exercise selection is locked after the first set so performance history remains exercise-specific." : "Changing an exercise requires confirmation and records the actual exercise performed."}</p>{pendingAlternative ? <div className="mt-3 rounded-xl border border-sky-300/20 bg-sky-300/[0.05] p-3"><p className="text-sm font-semibold text-sky-100">Confirm {pendingAlternative.exercise.displayName}</p><p className="mt-1 text-xs leading-5 text-zinc-400">Your original prescription stays in the audit trail. This change applies only to this session unless you explicitly save a future preference.</p><label className="mt-3 block text-[10px] font-bold tracking-wide text-zinc-400">REASON <span className="font-normal normal-case">required for the session audit</span><textarea required value={reason} onChange={(event) => setReason(event.target.value)} maxLength={400} placeholder="For example: machine unavailable" className="mt-1 min-h-20 w-full rounded-lg border border-white/10 bg-black/20 p-2 text-sm text-white outline-none focus:border-sky-300/60" /></label><label className="mt-3 flex min-h-11 items-center gap-2 text-sm text-zinc-300"><input type="checkbox" checked={saveAsPreference} onChange={(event) => setSaveAsPreference(event.target.checked)} /> Use this alternative for this role in future sessions</label><div className="mt-3 flex flex-wrap gap-2"><Button loading={confirming} onClick={confirmAlternative}>Confirm substitution</Button><Button variant="secondary" disabled={confirming} onClick={cancelPending}>Cancel</Button></div></div> : null}{selectionError ? <p role="alert" className="mt-2 text-xs text-red-300">{selectionError}</p> : null}</div> : null}
+    {!skipped && exercise.alternatives.length > 1 ? <div className="mt-4"><label className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">ACTUAL EXERCISE PERFORMED<select aria-label={`Actual exercise for ${exercise.exerciseNameSnapshot}`} disabled={hasLoggedSets || !onSelectAlternative || confirming} value={selectedAlternative?.id || ""} onChange={(event) => requestAlternative(event.target.value)} className="mt-1 h-11 w-full rounded-xl border border-white/10 bg-black/20 px-3 text-sm text-white outline-none focus:border-lime-300/60 disabled:cursor-not-allowed disabled:opacity-60">{exercise.alternatives.map((alternative) => <option value={alternative.id} key={alternative.id}>{alternative.exercise.displayName}{alternative.isDefault ? " · default" : ""}</option>)}</select></label><p className="mt-1.5 text-xs leading-5 text-zinc-500">{hasLoggedSets ? "Exercise selection is locked after the first set so performance history remains exercise-specific." : "Changing an exercise requires confirmation and records the actual exercise performed."}</p>{pendingAlternative ? <div className="mt-3 rounded-xl border border-sky-300/20 bg-sky-300/[0.05] p-3"><p className="text-sm font-semibold text-sky-100">Confirm {pendingAlternative.exercise.displayName}</p><p className="mt-1 text-xs leading-5 text-zinc-400">Your original prescription stays in the audit trail. This change applies only to this session unless you explicitly save a future preference.</p><label className="mt-3 block text-[10px] font-bold tracking-wide text-zinc-400">REASON <span className="font-normal normal-case">required for the session audit</span><textarea required value={reason} onChange={(event) => setReason(event.target.value)} maxLength={400} placeholder="For example: machine unavailable" className="mt-1 min-h-20 w-full rounded-lg border border-white/10 bg-black/20 p-2 text-sm text-white outline-none focus:border-sky-300/60" /></label><label className="mt-3 flex min-h-11 items-center gap-2 text-sm text-zinc-300"><input type="checkbox" checked={saveAsPreference} onChange={(event) => setSaveAsPreference(event.target.checked)} /> Use this alternative for this role in future sessions</label><div className="mt-3 flex flex-wrap gap-2"><Button loading={confirming} onClick={confirmAlternative}>Confirm substitution</Button><Button variant="secondary" disabled={confirming} onClick={cancelPending}>Cancel</Button></div></div> : null}{selectionError ? <p role="alert" className="mt-2 text-xs text-red-300">{selectionError}</p> : null}</div> : null}
     <div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-xl border border-white/[0.07] bg-black/15 p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">WARM-UPS</p>{warmups.length ? <div className="mt-2 space-y-1.5">{warmups.map(loggedSet)}</div> : <p className="mt-2 text-sm text-zinc-500">Optional; excluded from PRs and progression.</p>}</div><div className="rounded-xl border border-lime-300/10 bg-lime-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-lime-200">WORKING SETS</p>{working.length ? <div className="mt-2 space-y-1.5">{working.map(loggedSet)}</div> : <p className="mt-2 text-sm text-zinc-500">These sets drive exercise history and progression.</p>}</div></div>
     {previous.length ? <div className="mt-4 rounded-xl border border-sky-300/15 bg-sky-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-sky-100">PREVIOUS · {exercise.exerciseNameSnapshot.toUpperCase()}</p><p className="mt-2 text-sm text-zinc-300">{previous.map((set) => formatTrainingSet(set, exercise.loggingUnit)).join(" · ")}</p></div> : <p className="mt-4 text-sm text-zinc-500">No previous working performance for this exact exercise yet.</p>}
-    {sessionActive && !complete ? <div className="mt-4 grid gap-3 lg:grid-cols-2"><TrainingSetForm exercise={exercise} kind="warmup" setNumber={warmups.length + 1} prescription={prescriptionFor(exercise, warmups.length + 1)} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /><TrainingSetForm key={`working-${working.length + 1}`} exercise={exercise} kind="working" setNumber={working.length + 1} prescription={nextWorkingPrescription} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /></div> : !complete ? <p className="mt-4 rounded-xl border border-white/[0.08] bg-black/15 px-3 py-2 text-sm text-zinc-400">This completed workout can no longer be edited.</p> : <p className="mt-4 rounded-xl border border-lime-300/15 bg-lime-300/[0.07] px-3 py-2 text-sm font-medium text-lime-100">Working prescription complete.</p>}</Card>;
+    {skipped ? <div className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] p-3"><p className="text-sm font-medium text-amber-100">This exercise was skipped. It does not add training volume, working sets, personal records, or progression exposure.</p>{exercise.skippedReason ? <p className="mt-1 text-sm text-zinc-300">Reason: {exercise.skippedReason}</p> : null}{sessionActive ? <Button type="button" variant="secondary" className="mt-3" loading={confirmingSkip} onClick={() => void saveSkip(false)}>Undo skip</Button> : null}</div> : sessionActive && !complete ? <div className="mt-4 space-y-3"><div className="grid gap-3 lg:grid-cols-2"><TrainingSetForm exercise={exercise} kind="warmup" setNumber={warmups.length + 1} prescription={prescriptionFor(exercise, warmups.length + 1)} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /><TrainingSetForm key={`working-${working.length + 1}`} exercise={exercise} kind="working" setNumber={working.length + 1} prescription={nextWorkingPrescription} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /></div>{!hasLoggedSets && onSetSkipped ? <div className="rounded-xl border border-amber-300/15 bg-amber-300/[0.04] p-3">{skipRequested ? <><p className="text-sm font-medium text-amber-100">Skip this exercise?</p><p className="mt-1 text-xs leading-5 text-zinc-400">No sets will be recorded. You can undo this while the workout is active.</p><label className="mt-3 block text-[10px] font-bold tracking-wide text-zinc-400">REASON <span className="font-normal normal-case">optional</span><textarea value={skipReason} onChange={(event) => setSkipReason(event.target.value)} maxLength={400} placeholder="For example: time constraints" className="mt-1 min-h-20 w-full rounded-lg border border-white/10 bg-black/20 p-2 text-sm text-white outline-none focus:border-amber-300/60" /></label><div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="secondary" loading={confirmingSkip} onClick={() => void saveSkip(true)}>Confirm skip</Button><Button type="button" variant="ghost" disabled={confirmingSkip} onClick={() => { setSkipRequested(false); setSkipError(null); }}>Cancel</Button></div></> : <><p className="text-sm font-medium text-amber-100">Need to skip this exercise?</p><p className="mt-1 text-xs leading-5 text-zinc-400">Skipping records no sets and keeps the prescribed exercise in the session history.</p><Button type="button" variant="secondary" className="mt-3" onClick={() => setSkipRequested(true)}>Skip exercise</Button></>}{skipError ? <p role="alert" className="mt-2 text-xs text-red-300">{skipError}</p> : null}</div> : hasLoggedSets ? <p className="rounded-xl border border-white/[0.08] bg-black/15 px-3 py-2 text-sm text-zinc-400">An exercise with logged sets cannot be skipped. Existing performance is preserved.</p> : null}</div> : !complete ? <p className="mt-4 rounded-xl border border-white/[0.08] bg-black/15 px-3 py-2 text-sm text-zinc-400">This completed workout can no longer be edited.</p> : <p className="mt-4 rounded-xl border border-lime-300/15 bg-lime-300/[0.07] px-3 py-2 text-sm font-medium text-lime-100">Working prescription complete.</p>}</Card>;
 }
 
 export function RebuiltWorkoutEngine({
@@ -208,6 +228,7 @@ export function RebuiltWorkoutEngine({
   initialLogs,
   previousWorkingSets,
   onSaveSet,
+  onSetExerciseSkipped,
   onSelectAlternative,
   onCompleteSession,
   onSetSaved,
@@ -219,6 +240,7 @@ export function RebuiltWorkoutEngine({
   initialLogs: TrainingSetLog[];
   previousWorkingSets: Record<string, PreviousWorkingSet[]>;
   onSaveSet: (sessionExerciseId: string, draft: TrainingSetDraft) => Promise<SaveResult & { saved?: TrainingSetLog }>;
+  onSetExerciseSkipped?: (sessionExerciseId: string, isSkipped: boolean, reason: string | null) => Promise<SaveResult & { skippedAt?: string | null; skippedReason?: string | null }>;
   onSelectAlternative?: (sessionExerciseId: string, alternative: TrainingAlternative, confirmation: SubstitutionConfirmation) => Promise<SaveResult & { selectionRevision?: number }>;
   onCompleteSession?: () => Promise<SaveResult>;
   onSetSaved?: (set: TrainingSetLog) => void;
@@ -233,9 +255,12 @@ export function RebuiltWorkoutEngine({
   const [completionError, setCompletionError] = useState<string | null>(null);
   const [completedSession, setCompletedSession] = useState(false);
   const completed = useMemo(() => sessionExercises.filter((exercise) => isWorkingPrescriptionComplete(logs.filter((log) => log.sessionExerciseId === exercise.id), exercise.targetSets)).length, [sessionExercises, logs]);
+  const skipped = useMemo(() => sessionExercises.filter((exercise) => Boolean(exercise.skippedAt)).length, [sessionExercises]);
+  const resolved = useMemo(() => sessionExercises.filter((exercise) => isTrainingSessionExerciseResolved(exercise, logs.filter((log) => log.sessionExerciseId === exercise.id))).length, [sessionExercises, logs]);
 
   async function saveSet(sessionExerciseId: string, draft: TrainingSetDraft, startRestTimer = true): Promise<SaveResult> {
     if (completedSession) return { success: false, message: "This completed workout can no longer be edited." };
+    if (sessionExercises.find((exercise) => exercise.id === sessionExerciseId)?.skippedAt) return { success: false, message: "This exercise is skipped. Undo the skip before logging sets." };
     setSavingExerciseId(sessionExerciseId);
     const result = await onSaveSet(sessionExerciseId, draft);
     setSavingExerciseId(null);
@@ -248,6 +273,16 @@ export function RebuiltWorkoutEngine({
         if (prescription.restMinSeconds !== null && prescription.restMinSeconds === prescription.restMaxSeconds) setTimer({ label: exercise.prescriptionLabel || exercise.exerciseNameSnapshot, seconds: prescription.restMinSeconds });
       }
     }
+    return result;
+  }
+
+  async function setExerciseSkipped(sessionExerciseId: string, isSkipped: boolean, reason: string | null): Promise<SaveResult> {
+    if (completedSession) return { success: false, message: "This completed workout can no longer be edited." };
+    if (!onSetExerciseSkipped) return { success: false, message: "Exercise skipping is unavailable." };
+    setSavingExerciseId(sessionExerciseId);
+    const result = await onSetExerciseSkipped(sessionExerciseId, isSkipped, reason);
+    setSavingExerciseId(null);
+    if (result.success) setSessionExercises((current) => current.map((exercise) => exercise.id === sessionExerciseId ? { ...exercise, skippedAt: result.skippedAt ?? null, skippedReason: result.skippedReason ?? null } : exercise));
     return result;
   }
 
@@ -276,5 +311,5 @@ export function RebuiltWorkoutEngine({
     }
   }
 
-  return <div className="mx-auto max-w-3xl space-y-5 pb-10"><Card className="sticky top-3 z-20 border-white/[0.12] bg-[#11151b]/95 p-4 backdrop-blur"><p className="text-[10px] font-bold tracking-[0.17em] text-lime-300">WORKOUT IN PROGRESS</p><h1 className="mt-1 text-2xl font-semibold tracking-tight">{title}</h1><div className="mt-4"><ProgressBar value={sessionExercises.length ? (completed / sessionExercises.length) * 100 : 0} label={`${completed} / ${sessionExercises.length} exercises complete`} /></div></Card>{completedSession ? <Card className="border-lime-300/20 bg-lime-300/[0.06]"><p className="text-sm font-semibold text-lime-100">Workout complete</p><p className="mt-1 text-sm text-zinc-400">The completed session is recorded for rebuilt history and analytics.</p></Card> : null}{sessionExercises.map((exercise) => <RebuiltWorkoutExerciseCard key={exercise.id} exercise={exercise} logs={logs.filter((log) => log.sessionExerciseId === exercise.id)} previous={previousWorkingSets[exercise.exerciseId] || []} saving={savingExerciseId === exercise.id} sessionActive={!completedSession} onSaveSet={saveSet} onSelectAlternative={selectAlternative} />)}{onCompleteSession && !completedSession ? <Card className="text-center"><p className="text-xs font-bold tracking-[0.15em] text-zinc-500">WORKOUT STATUS</p>{completed === sessionExercises.length && sessionExercises.length ? <Button loading={completing} onClick={completeSession} className="mt-3 w-full sm:w-auto">Finish workout</Button> : <p className="mt-2 text-sm text-zinc-500">Complete each prescribed working set before finishing.</p>}{completionError ? <p role="alert" className="mt-2 text-sm text-red-300">{completionError}</p> : null}</Card> : null}{timer ? <RestTimer timer={timer} onClear={() => setTimer(null)} /> : null}</div>;
+  return <div className="mx-auto max-w-3xl space-y-5 pb-10"><Card className="sticky top-3 z-20 border-white/[0.12] bg-[#11151b]/95 p-4 backdrop-blur"><p className="text-[10px] font-bold tracking-[0.17em] text-lime-300">WORKOUT IN PROGRESS</p><h1 className="mt-1 text-2xl font-semibold tracking-tight">{title}</h1><div className="mt-4"><ProgressBar value={sessionExercises.length ? (resolved / sessionExercises.length) * 100 : 0} label={`${completed} complete · ${skipped} skipped · ${resolved} / ${sessionExercises.length} resolved`} /></div></Card>{completedSession ? <Card className="border-lime-300/20 bg-lime-300/[0.06]"><p className="text-sm font-semibold text-lime-100">Workout complete</p><p className="mt-1 text-sm text-zinc-400">The completed session is recorded for rebuilt history and analytics.</p></Card> : null}{sessionExercises.map((exercise) => <RebuiltWorkoutExerciseCard key={exercise.id} exercise={exercise} logs={logs.filter((log) => log.sessionExerciseId === exercise.id)} previous={previousWorkingSets[exercise.exerciseId] || []} saving={savingExerciseId === exercise.id} sessionActive={!completedSession} onSaveSet={saveSet} onSetSkipped={setExerciseSkipped} onSelectAlternative={selectAlternative} />)}{onCompleteSession && !completedSession ? <Card className="text-center"><p className="text-xs font-bold tracking-[0.15em] text-zinc-500">WORKOUT STATUS</p>{resolved === sessionExercises.length && sessionExercises.length ? <Button loading={completing} onClick={completeSession} className="mt-3 w-full sm:w-auto">Finish workout</Button> : <p className="mt-2 text-sm text-zinc-500">Complete or explicitly skip each exercise before finishing.</p>}{completionError ? <p role="alert" className="mt-2 text-sm text-red-300">{completionError}</p> : null}</Card> : null}{timer ? <RestTimer timer={timer} onClear={() => setTimer(null)} /> : null}</div>;
 }

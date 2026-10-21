@@ -69,6 +69,10 @@ run_sql < "$project_root/scripts/postgres-substitution-proposal-tests.sql"
 run_sql < "$project_root/supabase/proposals/0012_historical_training_sessions.sql"
 run_sql < "$project_root/supabase/proposals/0014_vinesh_hypertrophy_v2_forward.sql"
 run_sql < "$project_root/scripts/postgres-past-workout-proposal-tests.sql"
+if [[ "${POSTGRES_SKIP_EXERCISE_TEST:-}" == "1" ]]; then
+  run_sql < "$project_root/supabase/proposals/0016_training_session_exercise_skips.sql"
+  run_sql < "$project_root/scripts/postgres-skip-exercise-proposal-tests.sql"
+fi
 
 request_id="55555555-5555-5555-5555-555555555555"
 worker_sql="$project_root/scripts/postgres-past-workout-concurrency-worker.sql"

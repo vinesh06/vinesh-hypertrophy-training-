@@ -30,6 +30,8 @@ temporary_password="$(openssl rand -hex 24)"
 invocation_token="$(openssl rand -hex 24)"
 startup_log="$(mktemp)"
 
+echo "Starting isolated PostgreSQL validation container ${container_name} with disposable database ${database_name}."
+
 stop_startup() {
   if [[ -n "$startup_pid" ]] && kill -0 "$startup_pid" 2>/dev/null; then
     kill -TERM "$startup_pid" 2>/dev/null || true
@@ -129,6 +131,7 @@ fi
 
 POSTGRES_PAST_WORKOUT_TEST_DISPOSABLE=1 \
 POSTGRES_PAST_WORKOUT_TEST_URL="postgresql://postgres:${temporary_password}@127.0.0.1:${host_port}/${database_name}" \
+POSTGRES_SKIP_EXERCISE_TEST="${POSTGRES_SKIP_EXERCISE_TEST:-}" \
   bash "$project_root/scripts/validate-past-workout-proposal-local-postgres.sh"
 
 echo "Historical-workout proposal validation passed in an isolated disposable PostgreSQL container."

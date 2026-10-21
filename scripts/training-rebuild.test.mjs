@@ -8,6 +8,7 @@ import {
   buildRebuiltTrainingWeek,
   formatTrainingSet,
   isWorkingPrescriptionComplete,
+  isTrainingSessionExerciseResolved,
   partitionTrainingSets,
   pickSlotAlternative,
   resolveScheduledTrainingSlot,
@@ -16,6 +17,7 @@ import {
   validateRebuiltSessionSubstitutionRequest,
   createTrainingRequestId,
   validateTrainingSetDraft,
+  validateTrainingSessionExerciseSkip,
   VINESH_HYPERTROPHY_V2_PROGRAMME_NAME,
   classifyV2ProgrammeSelection,
 } from "../src/lib/training-rebuild-logic.mjs";
@@ -829,4 +831,43 @@ test("active rebuilt-session set edits reuse the guarded upsert without restarti
   assert.match(saveFunction, /session\.user_id = v_user_id/);
   assert.match(saveFunction, /session\.completed_at is null/);
   assert.match(saveFunction, /on conflict on constraint training_set_logs_one_set_per_kind do update/);
+});
+
+test("an explicit skip resolves only that session exercise without creating fake training data", () => {
+  const exercise = { targetSets: 3, skippedAt: null };
+  const noLogs = [];
+  assert.equal(isTrainingSessionExerciseResolved(exercise, noLogs), false);
+  assert.equal(isTrainingSessionExerciseResolved({ ...exercise, skippedAt: "2026-10-21T00:00:00Z" }, noLogs), true);
+  assert.equal(isTrainingSessionExerciseResolved({ ...exercise, skippedAt: null, skippedReason: null }, noLogs), false, "undoing a skip returns the exercise to the unfinished state");
+  assert.equal(isWorkingPrescriptionComplete(noLogs, exercise.targetSets), false, "a skip is not a completed working set");
+  assert.equal(validateTrainingSessionExerciseSkip({ isSkipped: true, reason: "Equipment unavailable" }), null);
+  assert.equal(validateTrainingSessionExerciseSkip({ isSkipped: true, reason: "x".repeat(401) }), "Keep the skip reason to 400 characters or fewer.");
+  assert.equal(validateTrainingSessionExerciseSkip({ isSkipped: false, reason: "time" }), "A reason can only be saved when skipping an exercise.");
+});
+
+test("skip proposal keeps session ownership, immutability, and analytics protections on guarded RPCs", async () => {
+  const proposal = await readFile(new URL("../supabase/proposals/0016_training_session_exercise_skips.sql", import.meta.url), "utf8");
+  const adapter = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
+  const engine = await readFile(new URL("../src/components/workout/rebuilt-workout-engine.tsx", import.meta.url), "utf8");
+  const history = await readFile(new URL("../src/app/app/history/[sessionId]/page.tsx", import.meta.url), "utf8");
+
+  assert.match(proposal, /add column if not exists skipped_at timestamptz/);
+  assert.match(proposal, /training_session_exercises_skip_state/);
+  assert.match(proposal, /create or replace function public\.set_training_session_exercise_skipped\(/);
+  assert.match(proposal, /language plpgsql security definer set search_path = public/);
+  assert.match(proposal, /s\.user_id = v_user_id\s+and s\.completed_at is null/);
+  assert.match(proposal, /for update of se, s/);
+  assert.match(proposal, /Exercise cannot be skipped after sets have been logged/);
+  assert.match(proposal, /Undo the exercise skip before logging sets/);
+  assert.match(proposal, /select option\.role_key into v_role_key from public\.training_slot_exercises option where option\.id = v_selected\.id/);
+  assert.match(proposal, /Complete or explicitly skip every exercise before finishing this workout/);
+  assert.match(proposal, /revoke all on function public\.set_training_session_exercise_skipped\(uuid, boolean, text\) from public, anon/);
+  assert.match(proposal, /grant execute on function public\.set_training_session_exercise_skipped\(uuid, boolean, text\) to authenticated/);
+  assert.doesNotMatch(proposal.slice(proposal.indexOf("create or replace function public.set_training_session_exercise_skipped("), proposal.indexOf("create or replace function public.save_training_set_log(")), /insert into public\.training_set_logs/, "skipping cannot create performance logs");
+  assert.match(proposal, /and sl\.set_kind = 'working'/, "completion counts only ordinary working logs");
+  assert.match(adapter, /rpc\("set_training_session_exercise_skipped"/);
+  assert.match(engine, /Undo the skip before logging sets/);
+  assert.match(engine, /Complete or explicitly skip each exercise before finishing/);
+  assert.match(engine, /const stateLabel = skipped \? "SKIPPED" : complete \? "COMPLETED" : hasLoggedSets \? "IN PROGRESS" : "NOT STARTED"/);
+  assert.match(history, /Skipped\{exercise\.skipped_reason/);
 });
