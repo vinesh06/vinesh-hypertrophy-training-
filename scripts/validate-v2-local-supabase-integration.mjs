@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { createClient } from "@supabase/supabase-js";
 import ts from "typescript";
 
 // This harness is intentionally separate from validate-local-rebuild-integration.mjs.
 // It requires a dedicated, disposable Supabase stack with migrations 0001–0010
-// plus proposals 0011/0012 and the canonical 0014 forward delta applied in that order.
+// plus proposals 0011/0012/0014/0015/0016 applied in that order.
 const V2_PROGRAMME_NAME = "Vinesh Hypertrophy Training V2";
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]"]);
 
 function unquote(value) {
   return value?.replace(/^"|"$/g, "");
@@ -31,8 +32,8 @@ if (!LOOPBACK_HOSTS.has(parsedBaseUrl.hostname.toLowerCase()) || parsedBaseUrl.u
 if (!new Set(["http:", "https:"]).has(parsedBaseUrl.protocol)) {
   throw new Error("LOCAL_SUPABASE_URL must use HTTP or HTTPS.");
 }
-if (parsedBaseUrl.port === "54321") {
-  throw new Error("LOCAL_SUPABASE_URL must not target the repository's existing local Supabase API port.");
+if (!parsedBaseUrl.port || parsedBaseUrl.port === "54321" || (parsedBaseUrl.pathname !== "/" && parsedBaseUrl.pathname !== "") || parsedBaseUrl.search || parsedBaseUrl.hash) {
+  throw new Error("LOCAL_SUPABASE_URL must use an explicit isolated API port and cannot include a path, query, or fragment.");
 }
 const normalizedBaseUrl = parsedBaseUrl.toString().replace(/\/$/, "");
 
@@ -134,6 +135,35 @@ async function rows(table, query, token) {
 
 function first(result) {
   return Array.isArray(result) ? result[0] : result;
+}
+
+async function skipUnloggedExercises(sessionId, token, preserveIds = []) {
+  const preserve = new Set(preserveIds);
+  const exercises = await rows("training_session_exercises",
+    `select=id,exercise_id&training_session_id=eq.${sessionId}`, token);
+  for (const exercise of exercises) {
+    if (preserve.has(exercise.id)) continue;
+    await rpc("set_training_session_exercise_skipped", token, {
+      p_training_session_exercise_id: exercise.id,
+      p_is_skipped: true,
+      p_reason: "Disposable local integration fixture.",
+    });
+  }
+  return exercises.filter((exercise) => !preserve.has(exercise.id));
+}
+
+async function loadHistoryAdapter() {
+  const moduleUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+  const rebuildLogic = new URL("../src/lib/training-rebuild-logic.mjs", import.meta.url).href;
+  const historicalLogic = moduleUrl((await readFile(new URL("../src/lib/historical-workout-logic.mjs", import.meta.url), "utf8"))
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
+  const source = ts.transpileModule(
+    await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } },
+  ).outputText
+    .replace('"./historical-workout-logic.mjs"', JSON.stringify(historicalLogic))
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic));
+  return (await import(moduleUrl(source))).loadPreviousPerformanceForTrainingSlot;
 }
 
 async function signUp(label) {
@@ -283,7 +313,32 @@ try {
   const pressSets = await rows("training_set_logs", `select=set_kind,set_number,reps,rir_actual&training_session_exercise_id=eq.${sessionPress.id}&order=set_number.asc`, athlete.token);
   assert(pressSets.length === press.target_sets && pressSets.every((set) => set.set_kind === "working"),
     "V2 intensity instructions created an unexpected ordinary working-set record.");
+  const skippedSessionExercises = await skipUnloggedExercises(session.id, athlete.token, [sessionPress.id]);
+  const skippedExercise = skippedSessionExercises.find((exercise) => exercise.exercise_id !== press.exercise_id);
+  assert(skippedExercise, "The local slot must provide a distinct skipped exercise for the history query check.");
   await rpc("complete_training_session", athlete.token, { p_training_session_id: session.id });
+
+  // Exercise the same application query and result mapping against local
+  // PostgREST with real Auth JWTs. This remains guarded to loopback above.
+  const loadPreviousPerformance = await loadHistoryAdapter();
+  const authenticatedClient = (token) => createClient(baseUrl, publishableKey, {
+    accessToken: async () => token,
+  });
+  const previousPerformance = await loadPreviousPerformance(authenticatedClient(athlete.token), upperA.id, press.exercise_id);
+  assert(!previousPerformance.error && previousPerformance.data.status === "available",
+    "The actual workout-history query did not return the owner's completed exercise history.");
+  assert(previousPerformance.data.performance.sessionId === session.id
+    && previousPerformance.data.performance.scheduledFor === scheduledFor
+    && previousPerformance.data.performance.exerciseId === press.exercise_id
+    && previousPerformance.data.performance.sets.length === press.target_sets
+    && previousPerformance.data.performance.sets.every((set) => set.set_kind === "working"),
+  "The actual workout-history query returned the wrong session, exercise, date, or working-set rows.");
+  const crossOwnerHistory = await loadPreviousPerformance(authenticatedClient(otherAthlete.token), upperA.id, press.exercise_id);
+  assert(!crossOwnerHistory.error && crossOwnerHistory.data.status === "none",
+    "The actual workout-history query exposed another user's session through PostgREST.");
+  const skippedHistory = await loadPreviousPerformance(authenticatedClient(athlete.token), upperA.id, skippedExercise.exercise_id);
+  assert(!skippedHistory.error && skippedHistory.data.status === "none",
+    "The actual workout-history query included a skipped exercise.");
 
   // The 0014 replacement for the 0011 substitution RPC updates current V2
   // fields while its trigger preserves immutable original V2 snapshots.
@@ -309,6 +364,7 @@ try {
     `select=id,training_slot_exercise_id,prescription_label,execution_cue,working_set_prescriptions,original_training_slot_exercise_id,original_prescription_label,original_execution_cue,original_working_set_prescriptions&training_session_id=eq.${substitutionSession.id}&id=eq.${substitutionExercise.id}`, athlete.token));
   assertSnapshot(substitutedSnapshot, alternative, "V2 selected alternative");
   assertSnapshot(substitutedSnapshot, alternativePair, "V2 original alternative", true);
+  await skipUnloggedExercises(substitutionSession.id, athlete.token);
   await rpc("complete_training_session", athlete.token, { p_training_session_id: substitutionSession.id });
 
   // The 0014 replacement historical RPC copies option-owned V2 fields;

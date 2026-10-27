@@ -20,6 +20,7 @@ import {
   validateTrainingSessionExerciseSkip,
   VINESH_HYPERTROPHY_V2_PROGRAMME_NAME,
   classifyV2ProgrammeSelection,
+  selectPreviousComparablePerformance,
 } from "../src/lib/training-rebuild-logic.mjs";
 import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
 import { describeMuscleAnalyticsError, rebuiltMuscleWeekRows, rebuiltMuscleWeekStarts, rebuiltMuscleWeekWindow } from "../src/lib/rebuilt-muscle-progress-logic.mjs";
@@ -28,7 +29,7 @@ import {
   isLegacyWorkoutDayComplete,
   legacySessionsForCalendarWeek,
 } from "../src/lib/legacy-workout-session-logic.mjs";
-import { recommendProgression, suggestSubstitutes, summarizeMuscleCredit, validateAnalystRequest } from "../src/lib/training-coach.mjs";
+import { createWorkoutTargetModel, recommendProgression, suggestSubstitutes, summarizeMuscleCredit, validateAnalystRequest } from "../src/lib/training-coach.mjs";
 import { buildAnalystProviderRequest, createAnalystRateLimiter, minimizeAnalystEvidence, requestGroqTrainingAnalysis, validateAnalystOutput } from "../src/lib/training-analyst-provider.mjs";
 
 const coachPrescription = { exerciseId: "press", loggingUnit: "external_load_kg", targetSets: 3, repMin: 6, repMax: 10, rirTarget: 2, progressionIncrementKg: 2.5 };
@@ -77,7 +78,7 @@ test("coach uses V2 per-set reps and RIR instead of flattening them into a gener
   assert.equal(rirMismatch.decision, "maintain");
 });
 
-test("V2 progression excludes intensity segments and requires recorded clean form", () => {
+test("V2 progression excludes intensity segments and uses complete rep/RIR evidence without an unrecorded form flag", () => {
   const withIntensitySegment = v2CoachHistory([12, 9, 8], [3, 2, 1]);
   withIntensitySegment.sets.push(
     { set_number: 4, set_kind: "drop_set", reps: 4, rir_actual: 0, load_kg: 45, assistance_kg: null, form_clean: true },
@@ -86,9 +87,8 @@ test("V2 progression excludes intensity segments and requires recorded clean for
   );
   assert.equal(recommendProgression(v2CoachPrescription, [withIntensitySegment]).decision, "increase_load");
 
-  const noFormRecord = recommendProgression(v2CoachPrescription, [v2CoachHistory([12, 9, 8], [3, 2, 1], false)]);
-  assert.equal(noFormRecord.decision, "maintain");
-  assert.match(noFormRecord.uncertainty, /clean form is not recorded/);
+  const actualLikeSession = recommendProgression(v2CoachPrescription, [v2CoachHistory([12, 9, 8], [3, 2, 1], false)]);
+  assert.equal(actualLikeSession.decision, "increase_load", "the persisted app data has no clean-form field, so rep/RIR evidence must remain usable");
 
   const technicalFailure = recommendProgression({ ...v2CoachPrescription, workingSetPrescriptions: [...v2CoachPrescription.workingSetPrescriptions.slice(0, 2), { setNumber: 3, repMin: null, repMax: null, rirMin: null, rirMax: null, technicalFailure: true }] }, [v2CoachHistory([12, 9, 8], [3, 2, 1])]);
   assert.equal(technicalFailure.decision, "insufficient_data");
@@ -109,6 +109,79 @@ test("coach refuses load progression for missing RIR, excess effort, mixed loads
   const unknown = recommendProgression({ ...coachPrescription, progressionIncrementKg: null }, [coachHistory([10, 10, 10])]);
   assert.equal(unknown.decision, "maintain");
   assert.ok(unknown.targets.every((set) => set.loadKg === 60));
+});
+
+test("workout previous performance is scoped to the matching completed slot, actual exercise and working sets", () => {
+  const performance = (sessionId, trainingSlotId, scheduledFor, exerciseId, options = {}) => ({
+    sessionId, trainingSlotId, scheduledFor, completedAt: options.completedAt === undefined ? `${scheduledFor}T12:00:00Z` : options.completedAt,
+    exercises: [{ exerciseId, skippedAt: options.skippedAt ?? null, sets: options.sets ?? [{ set_kind: "working", set_number: 1, reps: 8, rir_actual: 2, load_kg: 50, assistance_kg: null }] }],
+  });
+  const sessions = [
+    performance("wrong-day-newest", "lower-a", "2026-10-20", "press"),
+    performance("skipped-same-day", "upper-a", "2026-10-19", "press", { skippedAt: "2026-10-19T12:00:00Z" }),
+    performance("wrong-exercise", "upper-a", "2026-10-18", "other-press"),
+    performance("incomplete-session", "upper-a", "2026-10-17", "press", { completedAt: null }),
+    performance("older-matching", "upper-a", "2026-10-12", "press"),
+  ];
+  const selected = selectPreviousComparablePerformance(sessions, "upper-a", "press");
+  assert.equal(selected.status, "available");
+  assert.equal(selected.performance.sessionId, "older-matching");
+  assert.equal(selectPreviousComparablePerformance(sessions, "specialization", "press"), null);
+  const warmupsOnly = performance("warmup-only", "upper-a", "2026-10-21", "press", { sets: [{ set_kind: "warmup", set_number: 1, reps: 10, rir_actual: 4, load_kg: 20, assistance_kg: null }] });
+  assert.equal(selectPreviousComparablePerformance([warmupsOnly], "upper-a", "press"), null);
+  const duplicateNewest = {
+    ...performance("duplicate-newest", "upper-a", "2026-10-21", "press"),
+    exercises: [
+      { exerciseId: "press", skippedAt: null, sets: [{ set_kind: "working", set_number: 1, reps: 8, rir_actual: 2, load_kg: 50, assistance_kg: null }] },
+      { exerciseId: "press", skippedAt: null, sets: [{ set_kind: "working", set_number: 1, reps: 10, rir_actual: 2, load_kg: 55, assistance_kg: null }] },
+    ],
+  };
+  const ambiguous = selectPreviousComparablePerformance([performance("older-unique", "upper-a", "2026-10-19", "press"), duplicateNewest], "upper-a", "press");
+  assert.deepEqual(ambiguous, { status: "ambiguous", sessionId: "duplicate-newest", scheduledFor: "2026-10-21", completedAt: "2026-10-21T12:00:00Z" }, "the newest ambiguous session must not fall back to stale history or choose one row");
+  const skippedDuplicate = { ...duplicateNewest, exercises: duplicateNewest.exercises.map((exercise) => ({ ...exercise, skippedAt: "2026-10-21T12:00:00Z" })) };
+  assert.equal(selectPreviousComparablePerformance([skippedDuplicate, performance("older-unique", "upper-a", "2026-10-19", "press")], "upper-a", "press").performance.sessionId, "older-unique");
+  const alternative = selectPreviousComparablePerformance([performance("alternative-unique", "upper-a", "2026-10-20", "incline-dumbbell-press")], "upper-a", "incline-dumbbell-press");
+  assert.equal(alternative.status, "available");
+  assert.equal(alternative.performance.exerciseId, "incline-dumbbell-press");
+});
+
+test("workout card target model separates programme baseline from matching-day progression recommendations", async () => {
+  const engine = await readFile(new URL("../src/components/workout/rebuilt-workout-engine.tsx", import.meta.url), "utf8");
+  assert.match(engine, /TODAY(?:'|&apos;)S TARGET/);
+  assert.match(engine, /PREVIOUS PERFORMANCE/);
+  assert.match(engine, /Previous performance could not be loaded\. Follow the saved programme prescription; no load recommendation is shown\./);
+  assert.match(engine, /PREVIOUS PERFORMANCE AMBIGUOUS/);
+  const rebuildData = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
+  assert.match(rebuildData, /Multiple completed exercise records match this workout and exercise\. Use the programmed baseline; no history-based progression is shown\./);
+  const liveWorkout = await readFile(new URL("../src/components/workout/rebuilt-workout-live-local.tsx", import.meta.url), "utf8");
+  assert.match(liveWorkout, /loadPreviousPerformanceForTrainingSlot\(client, loaded\.session\.trainingSlotId, alternative\.exercise\.id\)/);
+  const baseline = createWorkoutTargetModel(v2CoachPrescription, null);
+  assert.equal(baseline.source, "programme");
+  assert.match(baseline.detail, /no load is inferred/);
+  assert.deepEqual(baseline.targets.map((set) => [set.repMin, set.repMax, set.rirMin, set.rirMax, set.loadKg]), [[12, 12, 3, 3, null], [9, 9, 2, 2, null], [6, 8, 1, 1, null]]);
+
+  const prior = { scheduledFor: "2026-10-12", sets: v2CoachHistory([12, 9, 8], [3, 2, 1], false).sets };
+  const suggested = createWorkoutTargetModel(v2CoachPrescription, prior);
+  assert.equal(suggested.source, "recommendation");
+  assert.equal(suggested.label, "Increase load");
+  assert.deepEqual(suggested.targets.map((set) => [set.loadKg, set.reps, set.rirMin, set.rirMax]), [[62.5, 12, 3, 3], [62.5, 9, 2, 2], [62.5, 6, 1, 1]]);
+
+  const missingRir = { scheduledFor: "2026-10-12", sets: v2CoachHistory([11, 8, 7], [3, null, 1]).sets };
+  const held = createWorkoutTargetModel(v2CoachPrescription, missingRir);
+  assert.equal(held.label, "Keep load · build reps");
+  assert.equal(held.source, "recommendation");
+  assert.deepEqual(held.targets.map((set) => [set.loadKg, set.reps]), [[60, 12], [60, 9], [60, 8]]);
+
+  for (const rirs of [[3, null, 1], [3, 0, 1]]) {
+    const cappedRirBlocked = createWorkoutTargetModel(v2CoachPrescription, {
+      scheduledFor: "2026-10-12",
+      sets: v2CoachHistory([12, 9, 8], rirs).sets,
+    });
+    assert.equal(cappedRirBlocked.label, "Keep load · review RIR");
+    assert.equal(cappedRirBlocked.targets.every((set) => set.loadKg === 60), true, "missing or out-of-target RIR must not increase load");
+    assert.deepEqual(cappedRirBlocked.targets.map((set) => set.reps), [12, 9, 8]);
+  }
+  assert.equal(createWorkoutTargetModel(v2CoachPrescription, prior, true).source, "skipped");
 });
 
 test("coach keeps actual exercises separate and warmups/incomplete logs cannot establish progression", () => {
@@ -400,6 +473,115 @@ async function mockedEvidenceLoader() {
     .replace('"./training-coach.mjs"', JSON.stringify(coach));
   return (await import(moduleUrl(context))).loadAnalystEvidence;
 }
+
+async function mockedTrainingRebuildData() {
+  const compile = async (path) => ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const moduleUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
+  const rebuildLogic = new URL("../src/lib/training-rebuild-logic.mjs", import.meta.url).href;
+  const historicalLogic = moduleUrl((await readFile(new URL("../src/lib/historical-workout-logic.mjs", import.meta.url), "utf8"))
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
+  const data = moduleUrl((await compile("../src/lib/training-rebuild-data.ts"))
+    .replace('"./historical-workout-logic.mjs"', JSON.stringify(historicalLogic))
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
+  return (await import(data)).loadPreviousPerformanceForTrainingSlot;
+}
+
+test("slot history adapter selects the expected embedded fields and filters", async () => {
+  const load = await mockedTrainingRebuildData();
+  const calls = [];
+  const exercise = (exerciseId, skippedAt, sets) => ({ exercise_id: exerciseId, skipped_at: skippedAt, training_set_logs: sets });
+  const session = (id, trainingSlotId, scheduledFor, completedAt, exercises) => ({ id, training_slot_id: trainingSlotId, scheduled_for: scheduledFor, completed_at: completedAt, training_session_exercises: exercises });
+  const workingSet = { set_kind: "working", set_number: 1, load_kg: 50, assistance_kg: null, reps: 10, rir_actual: 2 };
+  const warmupSet = { set_kind: "warmup", set_number: 1, load_kg: 20, assistance_kg: null, reps: 10, rir_actual: 4 };
+  let rows = [
+    session("wrong-day-newest", "slot-lower", "2026-10-21", "2026-10-21T16:00:00Z", [exercise("exercise-press", null, [workingSet])]),
+    session("skipped-newer", "slot-upper-a", "2026-10-20", "2026-10-20T16:00:00Z", [exercise("exercise-press", "2026-10-20T12:00:00Z", [workingSet])]),
+    session("wrong-exercise", "slot-upper-a", "2026-10-20", "2026-10-20T15:00:00Z", [exercise("exercise-row", null, [workingSet])]),
+    session("warmup-only", "slot-upper-a", "2026-10-20", "2026-10-20T14:00:00Z", [exercise("exercise-press", null, [warmupSet])]),
+    session("incomplete", "slot-upper-a", "2026-10-20", null, [exercise("exercise-press", null, [workingSet])]),
+    session("older-match", "slot-upper-a", "2026-10-19", "2026-10-19T12:00:00Z", [exercise("exercise-press", null, [workingSet])]),
+    session("latest-match", "slot-upper-a", "2026-10-20", "2026-10-20T13:00:00Z", [exercise("exercise-press", null, [warmupSet, workingSet])]),
+    session("same-day-later-completion", "slot-upper-a", "2026-10-20", "2026-10-20T18:00:00Z", [exercise("exercise-press", null, [workingSet])]),
+  ];
+  const exerciseRows = (row) => row.training_session_exercises || [];
+  const isMatch = (value, expected) => value === expected;
+  const orderBy = [];
+  let limitCount = null;
+  const query = {
+    select(value) { calls.push(["select", value]); return query; },
+    eq(key, value) {
+      calls.push(["eq", key, value]);
+      if (key === "training_slot_id") rows = rows.filter((row) => row.training_slot_id === value);
+      else if (key === "training_session_exercises.exercise_id") rows = rows.map((row) => ({ ...row, training_session_exercises: exerciseRows(row).filter((item) => isMatch(item.exercise_id, value)) })).filter((row) => exerciseRows(row).length > 0);
+      else if (key === "training_session_exercises.training_set_logs.set_kind") rows = rows.map((row) => ({ ...row, training_session_exercises: exerciseRows(row).map((item) => ({ ...item, training_set_logs: (item.training_set_logs || []).filter((set) => set.set_kind === value) })).filter((item) => item.training_set_logs.length > 0) })).filter((row) => exerciseRows(row).length > 0);
+      return query;
+    },
+    not(key, operator, value) {
+      calls.push(["not", key, operator, value]);
+      if (key === "completed_at" && operator === "is" && value === null) rows = rows.filter((row) => row.completed_at !== null);
+      return query;
+    },
+    is(key, value) {
+      calls.push(["is", key, value]);
+      if (key === "training_session_exercises.skipped_at" && value === null) rows = rows.map((row) => ({ ...row, training_session_exercises: exerciseRows(row).filter((item) => item.skipped_at === null) })).filter((row) => exerciseRows(row).length > 0);
+      return query;
+    },
+    order(key, options) {
+      calls.push(["order", key, options]);
+      orderBy.push([key, options]);
+      return query;
+    },
+    limit(count) { calls.push(["limit", count]); limitCount = count; return query; },
+    then(resolve) {
+      const ordered = [...rows].sort((left, right) => {
+        for (const [key, options] of orderBy) {
+          const comparison = String(left[key]).localeCompare(String(right[key]));
+          if (comparison) return comparison * (options.ascending === false ? -1 : 1);
+        }
+        return 0;
+      });
+      return Promise.resolve({ data: limitCount === null ? ordered : ordered.slice(0, limitCount), error: null }).then(resolve);
+    },
+  };
+  const result = await load({ from(table) { calls.push(["from", table]); return query; } }, "slot-upper-a", "exercise-press");
+
+  assert.deepEqual(calls, [
+    ["from", "training_sessions"],
+    ["select", "id, training_slot_id, scheduled_for, completed_at, training_session_exercises!inner(id, exercise_id, skipped_at, training_set_logs!inner(set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))"],
+    ["eq", "training_slot_id", "slot-upper-a"],
+    ["not", "completed_at", "is", null],
+    ["eq", "training_session_exercises.exercise_id", "exercise-press"],
+    ["is", "training_session_exercises.skipped_at", null],
+    ["eq", "training_session_exercises.training_set_logs.set_kind", "working"],
+    ["order", "scheduled_for", { ascending: false }],
+    ["order", "completed_at", { ascending: false }],
+    ["limit", 1],
+  ]);
+  assert.deepEqual(result.data, {
+    status: "available",
+    performance: {
+      sessionId: "same-day-later-completion",
+      scheduledFor: "2026-10-20",
+      completedAt: "2026-10-20T18:00:00Z",
+      exerciseId: "exercise-press",
+      sets: [{ set_kind: "working", set_number: 1, load_kg: 50, assistance_kg: null, reps: 10, rir_actual: 2 }],
+    },
+  });
+  assert.equal(result.error, null);
+
+  rows = [session("duplicate-exercises", "slot-upper-a", "2026-10-21", "2026-10-21T12:00:00Z", [
+    exercise("exercise-press", null, [workingSet]),
+    exercise("exercise-press", null, [{ ...workingSet, set_number: 2, reps: 9 }]),
+  ])];
+  calls.length = 0;
+  orderBy.length = 0;
+  limitCount = null;
+  const ambiguousResult = await load({ from(table) { calls.push(["from", table]); return query; } }, "slot-upper-a", "exercise-press");
+  assert.deepEqual(ambiguousResult.data, {
+    status: "ambiguous",
+    message: "Multiple completed exercise records match this workout and exercise. Use the programmed baseline; no history-based progression is shown.",
+  });
+});
 
 function fakeReadClient(tables) {
   const calls = [];

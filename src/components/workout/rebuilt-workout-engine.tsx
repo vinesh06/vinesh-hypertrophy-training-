@@ -6,13 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { applyTrainingAlternative, createTrainingRequestId, formatTrainingSet, isTrainingSessionExerciseResolved, isWorkingPrescriptionComplete, partitionTrainingSets, validateSubstitutionConfirmation, validateTrainingSetDraft } from "@/lib/training-rebuild-logic.mjs";
-import type { TrainingAlternative, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog, TrainingWorkingSetPrescription } from "@/lib/training-rebuild-types";
+import { createWorkoutTargetModel } from "@/lib/training-coach.mjs";
+import type { RebuiltPreviousPerformanceState, TrainingAlternative, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog, TrainingWorkingSetPrescription } from "@/lib/training-rebuild-types";
 import { RestTimer } from "./rest-timer";
 
 type SaveResult = { success: boolean; message?: string };
 type SubstitutionConfirmation = { reason: string; expectedRevision: number; requestId: string; saveAsPreference: boolean };
-type PreviousWorkingSet = Pick<TrainingSetLog, "set_number" | "load_kg" | "assistance_kg" | "reps" | "rir_actual">;
-
 function restText(minimum: number | null, maximum: number | null) {
   if (minimum === null || maximum === null) return "Rest not separately specified";
   const format = (seconds: number) => seconds % 60 === 0 ? `${seconds / 60} min` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
@@ -132,7 +131,7 @@ function RebuiltWorkoutExerciseCard({
 }: {
   exercise: TrainingSessionExercise;
   logs: TrainingSetLog[];
-  previous: PreviousWorkingSet[];
+  previous: RebuiltPreviousPerformanceState[];
   saving: boolean;
   sessionActive: boolean;
   onSaveSet: (sessionExerciseId: string, draft: TrainingSetDraft, startRestTimer?: boolean) => Promise<SaveResult>;
@@ -142,6 +141,25 @@ function RebuiltWorkoutExerciseCard({
   const { warmups, working } = partitionTrainingSets(logs);
   const complete = isWorkingPrescriptionComplete(logs, exercise.targetSets);
   const skipped = Boolean(exercise.skippedAt);
+  const previousState = previous[0] || { status: "none" as const };
+  const previousPerformance = previousState.status === "available" ? previousState.performance : null;
+  const previousAmbiguity = previousState.status === "ambiguous" ? previousState.message : undefined;
+  const previousError = previousState.status === "unavailable" ? previousState.message : undefined;
+  const targetModel = createWorkoutTargetModel({
+    exerciseId: exercise.exerciseId,
+    loggingUnit: exercise.loggingUnit,
+    targetSets: exercise.targetSets,
+    repMin: exercise.repMin,
+    repMax: exercise.repMax,
+    rirTarget: exercise.rirTarget,
+    progressionIncrementKg: exercise.progressionIncrementKg,
+    workingSetPrescriptions: exercise.workingSetPrescriptions,
+  }, previousPerformance, skipped);
+  const targetDetail = targetModel.source === "programme"
+    ? previousAmbiguity || (previousError
+      ? "Previous performance could not be loaded. Follow the saved programme prescription; no load recommendation is shown."
+      : targetModel.detail)
+    : targetModel.detail;
   const selectedAlternative = exercise.alternatives.find((alternative) => alternative.exercise.id === exercise.exerciseId);
   const hasLoggedSets = logs.length > 0;
   const [selectionError, setSelectionError] = useState<string | null>(null);
@@ -217,8 +235,18 @@ function RebuiltWorkoutExerciseCard({
     {exercise.executionCue ? <p className="mt-3 rounded-xl border border-lime-300/10 bg-lime-300/[0.04] px-3 py-2 text-sm leading-6 text-lime-50"><span className="font-semibold">Cue: </span>{exercise.executionCue}</p> : null}
     {exercise.workingSetPrescriptions.length ? <ol className="mt-3 space-y-2">{exercise.workingSetPrescriptions.map((item) => <li key={item.setNumber} className="rounded-lg border border-white/[0.07] bg-black/15 px-3 py-2 text-xs leading-5 text-zinc-300"><span className="font-semibold text-zinc-100">Set {item.setNumber}: {repsText(item)} · {effortText(item)} · {restText(item.restMinSeconds, item.restMaxSeconds)}</span>{item.loadInstruction ? <p>{item.loadInstruction}</p> : null}{item.techniqueInstruction ? <p className={item.loadInstruction ? "mt-1 text-sky-100" : "text-sky-100"}>{item.techniqueInstruction}</p> : null}</li>)}</ol> : null}
     {!skipped && exercise.alternatives.length > 1 ? <div className="mt-4"><label className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">ACTUAL EXERCISE PERFORMED<select aria-label={`Actual exercise for ${exercise.exerciseNameSnapshot}`} disabled={hasLoggedSets || !onSelectAlternative || confirming} value={selectedAlternative?.id || ""} onChange={(event) => requestAlternative(event.target.value)} className="mt-1 h-11 w-full rounded-xl border border-white/10 bg-black/20 px-3 text-sm text-white outline-none focus:border-lime-300/60 disabled:cursor-not-allowed disabled:opacity-60">{exercise.alternatives.map((alternative) => <option value={alternative.id} key={alternative.id}>{alternative.exercise.displayName}{alternative.isDefault ? " · default" : ""}</option>)}</select></label><p className="mt-1.5 text-xs leading-5 text-zinc-500">{hasLoggedSets ? "Exercise selection is locked after the first set so performance history remains exercise-specific." : "Changing an exercise requires confirmation and records the actual exercise performed."}</p>{pendingAlternative ? <div className="mt-3 rounded-xl border border-sky-300/20 bg-sky-300/[0.05] p-3"><p className="text-sm font-semibold text-sky-100">Confirm {pendingAlternative.exercise.displayName}</p><p className="mt-1 text-xs leading-5 text-zinc-400">Your original prescription stays in the audit trail. This change applies only to this session unless you explicitly save a future preference.</p><label className="mt-3 block text-[10px] font-bold tracking-wide text-zinc-400">REASON <span className="font-normal normal-case">required for the session audit</span><textarea required value={reason} onChange={(event) => setReason(event.target.value)} maxLength={400} placeholder="For example: machine unavailable" className="mt-1 min-h-20 w-full rounded-lg border border-white/10 bg-black/20 p-2 text-sm text-white outline-none focus:border-sky-300/60" /></label><label className="mt-3 flex min-h-11 items-center gap-2 text-sm text-zinc-300"><input type="checkbox" checked={saveAsPreference} onChange={(event) => setSaveAsPreference(event.target.checked)} /> Use this alternative for this role in future sessions</label><div className="mt-3 flex flex-wrap gap-2"><Button loading={confirming} onClick={confirmAlternative}>Confirm substitution</Button><Button variant="secondary" disabled={confirming} onClick={cancelPending}>Cancel</Button></div></div> : null}{selectionError ? <p role="alert" className="mt-2 text-xs text-red-300">{selectionError}</p> : null}</div> : null}
+    {!skipped ? <div className="mt-4 rounded-xl border border-sky-300/20 bg-sky-300/[0.06] p-3">
+      <div className="flex items-center justify-between gap-3"><p className="text-[10px] font-bold tracking-[0.14em] text-sky-100">TODAY&apos;S TARGET</p><span className="rounded-full border border-sky-200/10 bg-sky-200/[0.06] px-2 py-1 text-[10px] font-bold text-sky-100">{targetModel.label.toUpperCase()}</span></div>
+      <p className="mt-2 text-xs leading-5 text-zinc-300">{targetDetail}</p>
+      <ol className="mt-3 space-y-2">{targetModel.targets.map((target) => {
+        const load = exercise.loggingUnit === "bodyweight" ? "Bodyweight" : exercise.loggingUnit === "assistance_kg" ? target.assistanceKg === null ? "No load inferred" : `Assistance ${target.assistanceKg.toFixed(2).replace(/\.00$/, "")} kg` : target.loadKg === null ? "No load inferred" : `${target.loadKg.toFixed(2).replace(/\.00$/, "")} kg`;
+        const reps = target.reps === null ? target.technicalFailure ? "Maximum clean reps" : target.repMin === target.repMax ? `${target.repMin} reps` : `${target.repMin}–${target.repMax} reps` : `${target.reps} reps`;
+        const rir = target.rirMin === null ? "Technical failure" : target.rirMin === target.rirMax ? `${target.rirMin} RIR` : `${target.rirMin}–${target.rirMax} RIR`;
+        return <li key={target.setNumber} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200/[0.08] bg-black/15 px-3 py-2 text-xs"><span className="font-semibold text-zinc-100">Set {target.setNumber} · {reps} · {rir}</span><span className="text-sky-100">{load}</span></li>;
+      })}</ol>
+    </div> : null}
     <div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-xl border border-white/[0.07] bg-black/15 p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-zinc-500">WARM-UPS</p>{warmups.length ? <div className="mt-2 space-y-1.5">{warmups.map(loggedSet)}</div> : <p className="mt-2 text-sm text-zinc-500">Optional; excluded from PRs and progression.</p>}</div><div className="rounded-xl border border-lime-300/10 bg-lime-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-lime-200">WORKING SETS</p>{working.length ? <div className="mt-2 space-y-1.5">{working.map(loggedSet)}</div> : <p className="mt-2 text-sm text-zinc-500">These sets drive exercise history and progression.</p>}</div></div>
-    {previous.length ? <div className="mt-4 rounded-xl border border-sky-300/15 bg-sky-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-sky-100">PREVIOUS · {exercise.exerciseNameSnapshot.toUpperCase()}</p><p className="mt-2 text-sm text-zinc-300">{previous.map((set) => formatTrainingSet(set, exercise.loggingUnit)).join(" · ")}</p></div> : <p className="mt-4 text-sm text-zinc-500">No previous working performance for this exact exercise yet.</p>}
+    {previousAmbiguity ? <div role="status" className="mt-4 rounded-xl border border-amber-300/15 bg-amber-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-amber-100">PREVIOUS PERFORMANCE AMBIGUOUS</p><p className="mt-1 text-xs text-zinc-400">{previousAmbiguity}</p></div> : previousError ? <div role="status" className="mt-4 rounded-xl border border-amber-300/15 bg-amber-300/[0.04] p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-amber-100">PREVIOUS PERFORMANCE UNAVAILABLE</p><p className="mt-1 text-xs text-zinc-400">{previousError}</p></div> : previousPerformance ? <div className="mt-4 rounded-xl border border-white/[0.09] bg-black/20 p-3"><p className="text-[10px] font-bold tracking-[0.14em] text-zinc-400">PREVIOUS PERFORMANCE · {exercise.exerciseNameSnapshot.toUpperCase()} · {previousPerformance.scheduledFor}</p><p className="mt-2 text-sm text-zinc-200">{previousPerformance.sets.map((set) => formatTrainingSet({ ...set, sessionExerciseId: "previous" }, exercise.loggingUnit)).join(" · ")}</p></div> : <p className="mt-4 rounded-xl border border-dashed border-white/[0.1] bg-black/10 px-3 py-3 text-sm text-zinc-500">No previous completed working performance for this workout day and exercise. Today starts from the programmed baseline.</p>}
     {skipped ? <div className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] p-3"><p className="text-sm font-medium text-amber-100">This exercise was skipped. It does not add training volume, working sets, personal records, or progression exposure.</p>{exercise.skippedReason ? <p className="mt-1 text-sm text-zinc-300">Reason: {exercise.skippedReason}</p> : null}{sessionActive ? <Button type="button" variant="secondary" className="mt-3" loading={confirmingSkip} onClick={() => void saveSkip(false)}>Undo skip</Button> : null}</div> : sessionActive && !complete ? <div className="mt-4 space-y-3"><div className="grid gap-3 lg:grid-cols-2"><TrainingSetForm exercise={exercise} kind="warmup" setNumber={warmups.length + 1} prescription={prescriptionFor(exercise, warmups.length + 1)} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /><TrainingSetForm key={`working-${working.length + 1}`} exercise={exercise} kind="working" setNumber={working.length + 1} prescription={nextWorkingPrescription} saving={saving} onSave={(draft) => onSaveSet(exercise.id, draft)} /></div>{!hasLoggedSets && onSetSkipped ? <div className="rounded-xl border border-amber-300/15 bg-amber-300/[0.04] p-3">{skipRequested ? <><p className="text-sm font-medium text-amber-100">Skip this exercise?</p><p className="mt-1 text-xs leading-5 text-zinc-400">No sets will be recorded. You can undo this while the workout is active.</p><label className="mt-3 block text-[10px] font-bold tracking-wide text-zinc-400">REASON <span className="font-normal normal-case">optional</span><textarea value={skipReason} onChange={(event) => setSkipReason(event.target.value)} maxLength={400} placeholder="For example: time constraints" className="mt-1 min-h-20 w-full rounded-lg border border-white/10 bg-black/20 p-2 text-sm text-white outline-none focus:border-amber-300/60" /></label><div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="secondary" loading={confirmingSkip} onClick={() => void saveSkip(true)}>Confirm skip</Button><Button type="button" variant="ghost" disabled={confirmingSkip} onClick={() => { setSkipRequested(false); setSkipError(null); }}>Cancel</Button></div></> : <><p className="text-sm font-medium text-amber-100">Need to skip this exercise?</p><p className="mt-1 text-xs leading-5 text-zinc-400">Skipping records no sets and keeps the prescribed exercise in the session history.</p><Button type="button" variant="secondary" className="mt-3" onClick={() => setSkipRequested(true)}>Skip exercise</Button></>}{skipError ? <p role="alert" className="mt-2 text-xs text-red-300">{skipError}</p> : null}</div> : hasLoggedSets ? <p className="rounded-xl border border-white/[0.08] bg-black/15 px-3 py-2 text-sm text-zinc-400">An exercise with logged sets cannot be skipped. Existing performance is preserved.</p> : null}</div> : !complete ? <p className="mt-4 rounded-xl border border-white/[0.08] bg-black/15 px-3 py-2 text-sm text-zinc-400">This completed workout can no longer be edited.</p> : <p className="mt-4 rounded-xl border border-lime-300/15 bg-lime-300/[0.07] px-3 py-2 text-sm font-medium text-lime-100">Working prescription complete.</p>}</Card>;
 }
 
@@ -238,7 +266,7 @@ export function RebuiltWorkoutEngine({
   title: string;
   exercises: TrainingSessionExercise[];
   initialLogs: TrainingSetLog[];
-  previousWorkingSets: Record<string, PreviousWorkingSet[]>;
+  previousWorkingSets: Record<string, RebuiltPreviousPerformanceState[]>;
   onSaveSet: (sessionExerciseId: string, draft: TrainingSetDraft) => Promise<SaveResult & { saved?: TrainingSetLog }>;
   onSetExerciseSkipped?: (sessionExerciseId: string, isSkipped: boolean, reason: string | null) => Promise<SaveResult & { skippedAt?: string | null; skippedReason?: string | null }>;
   onSelectAlternative?: (sessionExerciseId: string, alternative: TrainingAlternative, confirmation: SubstitutionConfirmation) => Promise<SaveResult & { selectionRevision?: number }>;

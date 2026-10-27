@@ -78,6 +78,48 @@ export function resolveScheduledTrainingSlot(slots, weekday) {
   return slots.find((slot) => slot.weekday === weekday) || null;
 }
 
+/** Select only a completed, non-skipped actual performance for this workout slot and exercise. */
+export function selectPreviousComparablePerformance(sessions, trainingSlotId, exerciseId) {
+  const latest = (sessions || [])
+    .filter((session) => session?.trainingSlotId === trainingSlotId && Boolean(session?.completedAt))
+    .map((session) => {
+      const matchingExercises = (session.exercises || [])
+        .filter((item) => item?.exerciseId === exerciseId && !item?.skippedAt)
+        .map((exercise) => ({
+          ...exercise,
+          sets: (exercise.sets || [])
+            .filter((set) => set?.set_kind === "working")
+            .sort((left, right) => left.set_number - right.set_number),
+        }))
+        .filter((exercise) => exercise.sets.length > 0);
+      if (!matchingExercises.length) return null;
+      if (matchingExercises.length > 1) {
+        return { status: "ambiguous", sessionId: session.sessionId, scheduledFor: session.scheduledFor, completedAt: session.completedAt };
+      }
+      return {
+        status: "available",
+        sessionId: session.sessionId,
+        scheduledFor: session.scheduledFor,
+        completedAt: session.completedAt,
+        exerciseId,
+        sets: matchingExercises[0].sets,
+      };
+    })
+    .filter(Boolean)
+    .sort((left, right) => right.scheduledFor.localeCompare(left.scheduledFor) || right.completedAt.localeCompare(left.completedAt))[0] || null;
+  if (!latest || latest.status === "ambiguous") return latest;
+  return {
+    status: "available",
+    performance: {
+      sessionId: latest.sessionId,
+      scheduledFor: latest.scheduledFor,
+      completedAt: latest.completedAt,
+      exerciseId: latest.exerciseId,
+      sets: latest.sets,
+    },
+  };
+}
+
 /**
  * Present a training week Monday through Sunday while preserving the schedule
  * stored on programme slots. A missing persisted weekday is intentionally a

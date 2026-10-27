@@ -7,6 +7,7 @@ import type {
   RebuiltTrainingProgram,
   RebuiltTrainingSession,
   RebuiltTrainingSlot,
+  RebuiltPreviousPerformanceState,
   TrainingAlternative,
   TrainingHistoryEntry,
   TrainingLoggingUnit,
@@ -18,7 +19,7 @@ import type {
   TrainingWorkingSetPrescription,
 } from "./training-rebuild-types";
 import { historicalWorkoutPayload, validateHistoricalWorkoutSubmission } from "./historical-workout-logic.mjs";
-import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, classifyV2ProgrammeSelection, validateRebuiltSessionSubstitutionRequest, validateTrainingSessionExerciseSkip } from "./training-rebuild-logic.mjs";
+import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, classifyV2ProgrammeSelection, selectPreviousComparablePerformance, validateRebuiltSessionSubstitutionRequest, validateTrainingSessionExerciseSkip } from "./training-rebuild-logic.mjs";
 
 /**
  * The 0010 tables are deliberately kept separate from the legacy generated
@@ -484,6 +485,61 @@ export async function loadRebuiltPreviousPerformance(
   if (error) return databaseFailure(error);
   const row = Array.isArray(data) ? data[0] : data;
   return { data: row ? historyFromRow(asRecord(row)) : null, error: null };
+}
+
+/**
+ * Load the last actual, completed performance for this exact programme slot
+ * and exercise. The generic history RPC is exercise-only, so it can mix days.
+ * These owner-scoped reads rely on the existing authenticated RLS policies.
+ */
+export async function loadPreviousPerformanceForTrainingSlot(
+  client: RebuiltTrainingClient,
+  trainingSlotId: string,
+  exerciseId: string,
+): Promise<RebuiltDataResult<RebuiltPreviousPerformanceState>> {
+  const { data, error } = await client
+    .from("training_sessions")
+    .select("id, training_slot_id, scheduled_for, completed_at, training_session_exercises!inner(id, exercise_id, skipped_at, training_set_logs!inner(set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))")
+    .eq("training_slot_id", trainingSlotId)
+    .not("completed_at", "is", null)
+    .eq("training_session_exercises.exercise_id", exerciseId)
+    .is("training_session_exercises.skipped_at", null)
+    .eq("training_session_exercises.training_set_logs.set_kind", "working")
+    .order("scheduled_for", { ascending: false })
+    .order("completed_at", { ascending: false })
+    .limit(1);
+  if (error) return databaseFailure(error);
+  const sessions = ((data || []) as RawRecord[]).map((row) => {
+    const exercises = Array.isArray(row.training_session_exercises) ? row.training_session_exercises.map((value) => {
+      const exercise = asRecord(value);
+      const sets = Array.isArray(exercise.training_set_logs) ? exercise.training_set_logs.map((setValue) => {
+        const set = asRecord(setValue);
+        return {
+          set_kind: text(set.set_kind) === "working" ? "working" as const : "warmup" as const,
+          set_number: number(set.set_number),
+          load_kg: nullableNumber(set.load_kg),
+          assistance_kg: nullableNumber(set.assistance_kg),
+          reps: number(set.reps),
+          rir_actual: nullableNumber(set.rir_actual),
+        };
+      }) : [];
+      return { exerciseId: text(exercise.exercise_id), skippedAt: nullableText(exercise.skipped_at), sets };
+    }) : [];
+    return {
+      sessionId: text(row.id),
+      trainingSlotId: text(row.training_slot_id),
+      scheduledFor: text(row.scheduled_for),
+      completedAt: text(row.completed_at),
+      exercises,
+    };
+  });
+  const selected = selectPreviousComparablePerformance(sessions, trainingSlotId, exerciseId);
+  if (!selected) return { data: { status: "none" }, error: null };
+  if (selected.status === "ambiguous") return {
+    data: { status: "ambiguous", message: "Multiple completed exercise records match this workout and exercise. Use the programmed baseline; no history-based progression is shown." },
+    error: null,
+  };
+  return { data: { status: "available", performance: selected.performance }, error: null };
 }
 
 export async function loadRebuiltPersonalRecords(client: RebuiltTrainingClient): Promise<RebuiltDataResult<TrainingPersonalRecord[]>> {

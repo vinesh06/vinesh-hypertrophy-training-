@@ -133,6 +133,20 @@ export type TrainingHistoryEntry = {
   sets: Pick<TrainingSetLog, "set_number" | "load_kg" | "assistance_kg" | "reps" | "rir_actual">[];
 };
 
+export type RebuiltPreviousPerformance = {
+  sessionId: string;
+  completedAt: string;
+  scheduledFor: string;
+  exerciseId: string;
+  sets: Pick<TrainingSetLog, "set_kind" | "set_number" | "load_kg" | "assistance_kg" | "reps" | "rir_actual">[];
+};
+
+export type RebuiltPreviousPerformanceState =
+  | { status: "available"; performance: RebuiltPreviousPerformance }
+  | { status: "none" }
+  | { status: "ambiguous"; message: string }
+  | { status: "unavailable"; message: string };
+
 export type TrainingPersonalRecord = {
   exerciseId: string;
   exerciseName: string;

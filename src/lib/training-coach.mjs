@@ -8,7 +8,7 @@ function perSetPrescription(prescription) {
   const sets = prescription.workingSetPrescriptions;
   if (!Array.isArray(sets) || sets.length === 0) return { value: null };
   if (sets.length !== prescription.targetSets) return { error: "The per-set prescription does not match the prescribed working-set count." };
-  const value = sets.map((set, index) => ({
+  const value = sets.map((set) => ({
     setNumber: set?.setNumber,
     repMin: set?.repMin,
     repMax: set?.repMax,
@@ -77,12 +77,6 @@ export function recommendProgression(prescription, history) {
       : set.reps >= repMax && set.rir_actual !== null && set.rir_actual >= rirTarget;
   });
   if (topWithEffort) {
-    if (prescriptionSets.value && !sets.every((set) => set.form_clean === true)) {
-      result.decision = "maintain";
-      result.targets = result.targets.map((target) => ({ ...target, reps: target.repMax }));
-      result.uncertainty = "All numeric V2 targets were reached, but clean form is not recorded for every set. Do not increase load automatically.";
-      return result;
-    }
     const increment = prescription.progressionIncrementKg;
     if (loggingUnit === "bodyweight") {
       result.decision = "maintain";
@@ -105,7 +99,6 @@ export function recommendProgression(prescription, history) {
     return set.rir_actual === null || (target ? set.rir_actual < target.rirMin || set.rir_actual > target.rirMax : set.rir_actual < rirTarget);
   }) || !sameLoad) {
     result.decision = "maintain";
-    result.targets = result.targets.map((target, index) => ({ ...target, reps: Math.min(target.repMax, Math.max(target.repMin, sets[index].reps)) }));
     result.uncertainty = !sameLoad ? "Mixed working loads are not a comparable top-of-range result. Keep each set's load separate." : "Missing RIR or effort beyond the prescribed target prevents recommending a load increase.";
   }
   const recent = performances.slice(0, 3);
@@ -116,6 +109,92 @@ export function recommendProgression(prescription, history) {
     result.uncertainty = "Three comparable sessions declined by at least 20% in total reps. Review technique, pain and session context before a temporary reduction; this does not prove a plateau or recovery problem.";
   }
   return result;
+}
+
+/**
+ * Build the explicit card target while keeping no-history targets at the saved programme baseline.
+ * @param {CoachPrescription} prescription
+ * @param {{scheduledFor:string,sets:CoachSet[]}|null} previousPerformance
+ * @param {boolean} [skipped]
+ * @returns {{source:string,label:string,detail:string,targets:{setNumber:number,reps:number|null,repMin:number|null,repMax:number|null,rirMin:number|null,rirMax:number|null,loadKg:number|null,assistanceKg:number|null,technicalFailure:boolean}[]}}
+ */
+export function createWorkoutTargetModel(prescription, previousPerformance, skipped = false) {
+  if (skipped) return { source: "skipped", label: "Skipped", detail: "No target or progression recommendation is generated for a skipped exercise.", targets: [] };
+
+  const baseline = Array.isArray(prescription.workingSetPrescriptions) && prescription.workingSetPrescriptions.length
+    ? prescription.workingSetPrescriptions.map((set) => ({
+      setNumber: set.setNumber,
+      reps: null,
+      repMin: set.repMin,
+      repMax: set.repMax,
+      rirMin: set.rirMin,
+      rirMax: set.rirMax,
+      loadKg: null,
+      assistanceKg: null,
+      technicalFailure: set.technicalFailure,
+    }))
+    : Array.from({ length: prescription.targetSets }, (_, index) => ({
+      setNumber: index + 1,
+      reps: null,
+      repMin: prescription.repMin,
+      repMax: prescription.repMax,
+      rirMin: prescription.rirTarget,
+      rirMax: prescription.rirTarget,
+      loadKg: null,
+      assistanceKg: null,
+      technicalFailure: false,
+    }));
+
+  if (!previousPerformance?.sets?.length) {
+    return { source: "programme", label: "Programme baseline", detail: "No previous completed working performance for this workout day and exercise. Follow the saved programme prescription; no load is inferred.", targets: baseline };
+  }
+
+  const recommendation = recommendProgression({
+    exerciseId: prescription.exerciseId,
+    loggingUnit: prescription.loggingUnit,
+    targetSets: prescription.targetSets,
+    repMin: prescription.repMin,
+    repMax: prescription.repMax,
+    rirTarget: prescription.rirTarget,
+    progressionIncrementKg: prescription.progressionIncrementKg,
+    workingSetPrescriptions: prescription.workingSetPrescriptions,
+  }, [{
+    exerciseId: prescription.exerciseId,
+    occurredOn: previousPerformance.scheduledFor,
+    sets: previousPerformance.sets,
+  }]);
+
+  const labels = {
+    increase_load: "Increase load",
+    reduce_assistance: "Reduce assistance",
+    increase_reps: "Keep load · build reps",
+    maintain: "Keep load · build reps",
+    insufficient_data: "Programme target",
+    review_reduction: "Review performance",
+  };
+  const hasCompleteTargets = recommendation.targets.length === prescription.targetSets;
+  const blockedAtRepCapByRir = recommendation.decision === "maintain"
+    && hasCompleteTargets
+    && previousPerformance.sets.length === prescription.targetSets
+    && previousPerformance.sets.every((set, index) => {
+      const target = prescription.workingSetPrescriptions?.[index];
+      const repMax = target?.repMax ?? prescription.repMax;
+      return set.set_number === index + 1 && set.reps >= repMax;
+    })
+    && previousPerformance.sets.some((set, index) => {
+      const target = prescription.workingSetPrescriptions?.[index];
+      const rirMin = target?.rirMin ?? prescription.rirTarget;
+      const rirMax = target?.rirMax ?? prescription.rirTarget;
+      return !Number.isFinite(set.rir_actual) || set.rir_actual < rirMin || set.rir_actual > rirMax;
+    });
+  return {
+    source: hasCompleteTargets ? "recommendation" : "programme",
+    label: blockedAtRepCapByRir ? "Keep load · review RIR" : labels[recommendation.decision] || "Programme target",
+    detail: hasCompleteTargets
+      ? recommendation.uncertainty
+      : `Today's target remains the saved programme prescription. ${recommendation.uncertainty}`,
+    targets: hasCompleteTargets ? recommendation.targets : baseline,
+  };
 }
 
 /** @param {import("./training-rebuild-types").TrainingAlternative[]} alternatives @param {string} roleKey @param {string} currentExerciseId @param {string[]} availableEquipment */
