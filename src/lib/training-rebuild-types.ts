@@ -35,6 +35,8 @@ export type TrainingAlternative = {
   progressionIncrementKg: number | null;
   prescriptionLabel: string | null;
   executionCue: string | null;
+  /** Display-only grouping (e.g. a curl + pushdown superset); never changes set ownership or RLS. */
+  supersetGroup: string | null;
   workingSetPrescriptions: TrainingWorkingSetPrescription[];
   exercise: {
     id: string;
@@ -43,6 +45,57 @@ export type TrainingAlternative = {
     loggingUnit: TrainingLoggingUnit;
     equipment: string[];
   };
+};
+
+/** The 12-week cycle phase a given training day falls into. */
+export type ProgrammePhase = "calibration" | "progression" | "deload";
+
+export type ProgrammeCycleState = {
+  weekNumber: number;
+  phase: ProgrammePhase;
+};
+
+export type ProgrammeCycleRestart = {
+  restartDate: string;
+  restartWeek: number;
+};
+
+export type ProgressionDecision =
+  | "increase_load"
+  | "reduce_assistance"
+  | "add_load"
+  | "increase_reps"
+  | "maintain"
+  | "rebuild"
+  | "reduce_load"
+  | "stalled"
+  | "recalibrate"
+  | "review_reduction"
+  | "insufficient_data"
+  | "deload"
+  | "calibration"
+  | "skipped";
+
+export type ProgressionTarget = {
+  setNumber: number;
+  reps: number | null;
+  loadKg: number | null;
+  assistanceKg: number | null;
+  repMin: number | null;
+  repMax: number | null;
+  rirMin: number | null;
+  rirMax: number | null;
+  technicalFailure: boolean;
+};
+
+export type WorkoutTargetModel = {
+  source: "programme" | "recommendation" | "calibration" | "deload" | "skipped";
+  decision: ProgressionDecision;
+  label: string;
+  reasonText?: string;
+  detail: string;
+  targets: ProgressionTarget[];
+  lastPerformance?: { occurredOn: string; sets: Pick<TrainingSetLog, "set_number" | "reps" | "rir_actual" | "load_kg" | "assistance_kg">[] } | null;
 };
 
 export type TrainingSetLog = {
@@ -75,6 +128,7 @@ export type TrainingSessionExercise = {
   progressionIncrementKg: number | null;
   prescriptionLabel: string | null;
   executionCue: string | null;
+  supersetGroup: string | null;
   workingSetPrescriptions: TrainingWorkingSetPrescription[];
   alternatives: TrainingAlternative[];
 };
@@ -107,6 +161,8 @@ export type RebuiltTrainingProgram = {
   name: string;
   startDate: string;
   programmeGuidance: string[];
+  /** Null on every programme until a "restart from week N" override is set (and absent entirely before 0017 is applied). */
+  cycleRestart: ProgrammeCycleRestart | null;
 };
 
 export type RebuiltTrainingSlot = {

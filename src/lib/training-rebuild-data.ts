@@ -19,7 +19,8 @@ import type {
   TrainingWorkingSetPrescription,
 } from "./training-rebuild-types";
 import { historicalWorkoutPayload, validateHistoricalWorkoutSubmission } from "./historical-workout-logic.mjs";
-import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, classifyV2ProgrammeSelection, selectPreviousComparablePerformance, validateRebuiltSessionSubstitutionRequest, validateTrainingSessionExerciseSkip } from "./training-rebuild-logic.mjs";
+import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, classifyV2ProgrammeSelection, classifyV3ProgrammeSelection, selectPreviousComparablePerformance, selectRecentComparablePerformances, validateRebuiltSessionSubstitutionRequest, validateTrainingSessionExerciseSkip } from "./training-rebuild-logic.mjs";
+import { isDeloadWeek, resolveProgrammeWeek } from "./training-programme-cycle.mjs";
 
 /**
  * The 0010 tables are deliberately kept separate from the legacy generated
@@ -161,6 +162,7 @@ function alternativeFromRow(row: RawRecord): TrainingAlternative {
     progressionIncrementKg: nullableNumber(row.progression_increment_kg),
     prescriptionLabel: nullableText(row.prescription_label),
     executionCue: nullableText(row.execution_cue),
+    supersetGroup: nullableText(row.superset_group),
     workingSetPrescriptions: workingSetPrescriptions(row.working_set_prescriptions),
     exercise: {
       id: text(row.exercise_id),
@@ -225,7 +227,7 @@ export async function loadV2RebuiltProgram(
     slots,
   });
   if (selection.kind !== "active") return { data: selection, error: null };
-  return { data: { kind: "active", program: { id: text(program.id), name: text(program.name), startDate: text(program.start_date), programmeGuidance: textList(program.programme_guidance) }, slots }, error: null };
+  return { data: { kind: "active", program: { id: text(program.id), name: text(program.name), startDate: text(program.start_date), programmeGuidance: textList(program.programme_guidance), cycleRestart: null }, slots }, error: null };
 }
 
 export function v2ProgrammeSelectionMessage(selection: Exclude<V2ProgrammeSelection, { kind: "active" }>) {
@@ -237,16 +239,140 @@ export function v2ProgrammeSelectionMessage(selection: Exclude<V2ProgrammeSelect
   }
 }
 
+export type V3ProgrammeSelection =
+  | { kind: "active"; program: RebuiltTrainingProgram; slots: RebuiltTrainingSlot[] }
+  | { kind: "not_installed" }
+  | { kind: "other_active"; programmeName: string }
+  | { kind: "inactive"; programmeName: string }
+  | { kind: "invalid"; programmeName: string };
+
+/**
+ * The V3 counterpart to loadV2RebuiltProgram. `cycle_restart_date`/
+ * `cycle_restart_week` are 0017 columns; tolerated the same way as
+ * `superset_group` so a V3 programme row from a partially-migrated project
+ * (should never happen in practice, since V3 cannot be installed before
+ * 0017 adds its installer) still loads rather than hard-failing.
+ */
+export async function loadV3RebuiltProgram(
+  client: RebuiltTrainingClient,
+): Promise<RebuiltDataResult<V3ProgrammeSelection>> {
+  const { data: v3Rows, error: programError } = await selectWithOptionalColumns(
+    (columns) => client.from("training_programs").select(columns).eq("name", VINESH_HYPERTROPHY_V3_PROGRAMME_NAME).limit(2),
+    "id, name, start_date, is_active, programme_guidance",
+    "cycle_restart_date, cycle_restart_week",
+  );
+  if (programError) return databaseFailure(programError);
+  const programmeRows = (v3Rows || []) as RawRecord[];
+  if (programmeRows.length > 1) return { data: { kind: "invalid", programmeName: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME }, error: null };
+  if (!programmeRows.length) {
+    const { data: otherRows, error: otherError } = await client
+      .from("training_programs")
+      .select("name")
+      .eq("is_active", true)
+      .neq("name", VINESH_HYPERTROPHY_V3_PROGRAMME_NAME)
+      .limit(1);
+    if (otherError) return databaseFailure(otherError);
+    const otherProgramRow = (otherRows || [])[0];
+    const selection = classifyV3ProgrammeSelection({
+      programme: null,
+      otherActiveProgramme: otherProgramRow ? asRecord(otherProgramRow) : null,
+    });
+    return { data: selection, error: null };
+  }
+
+  const program = programmeRows[0];
+  if (!Boolean(program.is_active)) {
+    return { data: { kind: "inactive", programmeName: text(program.name) || VINESH_HYPERTROPHY_V3_PROGRAMME_NAME }, error: null };
+  }
+  const { data: slotRows, error: slotError } = await client
+    .from("training_program_slots")
+    .select("id, program_id, weekday, name, training_intent, order_index")
+    .eq("program_id", program.id)
+    .order("weekday")
+    .order("order_index");
+  if (slotError) return databaseFailure(slotError);
+
+  const slots: RebuiltTrainingSlot[] = ((slotRows || []) as RawRecord[]).map((slot) => ({
+    id: text(slot.id),
+    programId: text(slot.program_id),
+    weekday: number(slot.weekday),
+    name: text(slot.name),
+    trainingIntent: text(slot.training_intent),
+    orderIndex: number(slot.order_index),
+  }));
+  const selection = classifyV3ProgrammeSelection({
+    programme: { name: text(program.name), isActive: true },
+    otherActiveProgramme: null,
+    slots,
+  });
+  if (selection.kind !== "active") return { data: selection, error: null };
+  const restartDate = nullableText(program.cycle_restart_date);
+  const restartWeek = nullableNumber(program.cycle_restart_week);
+  return {
+    data: {
+      kind: "active",
+      program: {
+        id: text(program.id), name: text(program.name), startDate: text(program.start_date), programmeGuidance: textList(program.programme_guidance),
+        cycleRestart: restartDate && restartWeek ? { restartDate, restartWeek } : null,
+      },
+      slots,
+    },
+    error: null,
+  };
+}
+
+export function v3ProgrammeSelectionMessage(selection: Exclude<V3ProgrammeSelection, { kind: "active" }>) {
+  switch (selection.kind) {
+    case "not_installed": return "V3 is not installed for this account.";
+    case "other_active": return `${selection.programmeName} is active. It will not be presented as V3 or replaced automatically.`;
+    case "inactive": return "V3 is installed but inactive. It will not be reinstalled or activated automatically.";
+    case "invalid": return "V3 is installed but its required five-day schedule is invalid. No workout can be started.";
+  }
+}
+
+const SLOT_EXERCISE_COLUMNS = "id, role_key, is_default, exercise_id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions";
+const SESSION_EXERCISE_COLUMNS = "id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, skipped_at, skipped_reason, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions";
+
+/**
+ * Columns added by the not-yet-applied 0017 proposal (`superset_group`,
+ * `cycle_restart_date`/`cycle_restart_week`) are either display-only or
+ * cannot be populated before 0017's installer exists, so a query missing
+ * them must never break the whole page. PostgREST fails an entire select if
+ * any named column doesn't exist yet, so this tries the fuller select first
+ * and transparently falls back to the column-less one on an undefined-
+ * column error (Postgres 42703) — this lets the current V2 live page keep
+ * working even if this code is deployed before 0017 is applied, and self-
+ * upgrades once it is, with no flag needed.
+ */
+function isMissingColumnError(error: { code?: string; message?: string } | null) {
+  return error?.code === "42703" || /column .* does not exist/i.test(error?.message || "");
+}
+
+async function selectWithOptionalColumns<T>(
+  query: (columns: string) => PromiseLike<{ data: T; error: { code?: string; message?: string } | null }>,
+  baseColumns: string,
+  optionalColumns: string,
+) {
+  const withOptional = await query(`${baseColumns}, ${optionalColumns}`);
+  if (!withOptional.error || !isMissingColumnError(withOptional.error)) return { ...withOptional, hasOptionalColumns: true };
+  const without = await query(baseColumns);
+  return { ...without, hasOptionalColumns: false };
+}
+
 export async function loadSlotAlternatives(
   client: RebuiltTrainingClient,
   trainingSlotId: string,
 ): Promise<RebuiltDataResult<TrainingAlternative[]>> {
-  const { data, error } = await client
-    .from("training_slot_exercises")
-    .select("id, role_key, is_default, exercise_id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions, exercise_library(id, display_name, description, logging_unit, equipment)")
-    .eq("training_slot_id", trainingSlotId)
-    .order("order_index")
-    .order("is_default", { ascending: false });
+  const { data, error } = await selectWithOptionalColumns(
+    (columns) => client
+      .from("training_slot_exercises")
+      .select(`${columns}, exercise_library(id, display_name, description, logging_unit, equipment)`)
+      .eq("training_slot_id", trainingSlotId)
+      .order("order_index")
+      .order("is_default", { ascending: false }),
+    SLOT_EXERCISE_COLUMNS,
+    "superset_group",
+  );
   if (error) return databaseFailure(error);
 
   try {
@@ -303,11 +429,15 @@ export async function loadRebuiltSession(
   if (sessionError) return databaseFailure(sessionError);
   if (!sessionRow) return failure("This training session is not available.");
 
-  const { data: exerciseRows, error: exerciseError } = await client
-    .from("training_session_exercises")
-    .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, skipped_at, skipped_reason, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions, exercise_library!exercise_id(logging_unit)")
-    .eq("training_session_id", sessionId)
-    .order("order_index");
+  const { data: exerciseRows, error: exerciseError } = await selectWithOptionalColumns(
+    (columns) => client
+      .from("training_session_exercises")
+      .select(`${columns}, exercise_library!exercise_id(logging_unit)`)
+      .eq("training_session_id", sessionId)
+      .order("order_index"),
+    SESSION_EXERCISE_COLUMNS,
+    "superset_group",
+  );
   if (exerciseError) return databaseFailure(exerciseError);
 
   const sessionExerciseRows = (exerciseRows || []) as RawRecord[];
@@ -342,6 +472,7 @@ export async function loadRebuiltSession(
         progressionIncrementKg: nullableNumber(row.progression_increment_kg),
         prescriptionLabel: nullableText(row.prescription_label),
         executionCue: nullableText(row.execution_cue),
+        supersetGroup: nullableText(row.superset_group),
         workingSetPrescriptions: workingSetPrescriptions(row.working_set_prescriptions),
         alternatives: alternativesByRole.get(roleKey) || [],
       };
@@ -540,6 +671,70 @@ export async function loadPreviousPerformanceForTrainingSlot(
     error: null,
   };
   return { data: { status: "available", performance: selected.performance }, error: null };
+}
+
+/**
+ * The multi-session counterpart to loadPreviousPerformanceForTrainingSlot.
+ * Returns the same RebuiltPreviousPerformance shape (so element [0] can
+ * still drive the existing single-performance "previous performance"
+ * display) but as an array of the most recent matching sessions, newest
+ * first — progression rules 5 (two sessions below the bottom of the range)
+ * and 6 (a three-session plateau) need 2-3 recent completed sessions, not
+ * just the latest one. A deload-week session is excluded here, at the
+ * loader, so the coaching engine never sees it as progression history — the
+ * week after a deload compares against the last normal training week, not
+ * the deload week's reduced-set, fixed-RIR numbers.
+ */
+export async function loadRecentPerformancesForTrainingSlot(
+  client: RebuiltTrainingClient,
+  trainingSlotId: string,
+  exerciseId: string,
+  options: { limit?: number; programmeStartDate?: string | null; cycleRestart?: { restartDate: string; restartWeek: number } | null } = {},
+): Promise<RebuiltDataResult<RebuiltPreviousPerformance[]>> {
+  const limit = options.limit ?? 6;
+  // Deload exclusion needs enough raw sessions behind it that excluding a
+  // deload-week session still leaves `limit` usable ones; fetch extra.
+  const { data, error } = await client
+    .from("training_sessions")
+    .select("id, training_slot_id, scheduled_for, completed_at, training_session_exercises!inner(id, exercise_id, skipped_at, training_set_logs!inner(set_kind, set_number, load_kg, assistance_kg, reps, rir_actual))")
+    .eq("training_slot_id", trainingSlotId)
+    .not("completed_at", "is", null)
+    .eq("training_session_exercises.exercise_id", exerciseId)
+    .is("training_session_exercises.skipped_at", null)
+    .eq("training_session_exercises.training_set_logs.set_kind", "working")
+    .order("scheduled_for", { ascending: false })
+    .order("completed_at", { ascending: false })
+    .limit(limit + 6);
+  if (error) return databaseFailure(error);
+  const sessions = ((data || []) as RawRecord[]).map((row) => {
+    const exercises = Array.isArray(row.training_session_exercises) ? row.training_session_exercises.map((value) => {
+      const exercise = asRecord(value);
+      const sets = Array.isArray(exercise.training_set_logs) ? exercise.training_set_logs.map((setValue) => {
+        const set = asRecord(setValue);
+        return {
+          set_kind: text(set.set_kind) === "working" ? "working" as const : "warmup" as const,
+          set_number: number(set.set_number),
+          load_kg: nullableNumber(set.load_kg),
+          assistance_kg: nullableNumber(set.assistance_kg),
+          reps: number(set.reps),
+          rir_actual: nullableNumber(set.rir_actual),
+        };
+      }) : [];
+      return { exerciseId: text(exercise.exercise_id), skippedAt: nullableText(exercise.skipped_at), sets };
+    }) : [];
+    return {
+      sessionId: text(row.id),
+      trainingSlotId: text(row.training_slot_id),
+      scheduledFor: text(row.scheduled_for),
+      completedAt: text(row.completed_at),
+      exercises,
+    };
+  });
+  const { performances } = selectRecentComparablePerformances(sessions, trainingSlotId, exerciseId, limit + 6);
+  const nonDeload = options.programmeStartDate
+    ? performances.filter((performance) => !isDeloadWeek(resolveProgrammeWeek(options.programmeStartDate!, performance.scheduledFor, options.cycleRestart ?? null).weekNumber))
+    : performances;
+  return { data: nonDeload.slice(0, limit), error: null };
 }
 
 export async function loadRebuiltPersonalRecords(client: RebuiltTrainingClient): Promise<RebuiltDataResult<TrainingPersonalRecord[]>> {
