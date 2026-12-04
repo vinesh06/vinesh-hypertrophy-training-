@@ -5,9 +5,9 @@
 -- separately-named training_programs row, alongside — not replacing — V2.
 -- It does not alter legacy data, existing V2 rows, or any completed history.
 --
--- Backup first. See docs/v3-rollout-runbook.md for the exact backup and
--- post-migration verification steps before this is ever applied to the
--- hosted project. Nothing in this file is executed by writing it.
+-- Backup first. See docs/engineering/V3-ROLLOUT-RUNBOOK.md for the exact
+-- backup and post-migration verification steps before this is ever applied
+-- to the hosted project. Nothing in this file is executed by writing it.
 
 begin;
 
@@ -99,9 +99,14 @@ begin
   if p_restart_week is null or p_restart_week < 1 or p_restart_week > 12 then
     raise exception 'Choose a week between 1 and 12 to restart the cycle from';
   end if;
+  -- Supabase runs its database in UTC. `current_date` would read the wrong
+  -- calendar day for any call between 00:00 and 08:00 Malaysia time (already
+  -- the next MYT day while UTC still reads the previous one) — the same
+  -- class of bug documented for the application-side cycle resolver in
+  -- src/lib/training-programme-cycle.mjs. Convert explicitly instead.
   return query
   update public.training_programs program
-  set cycle_restart_date = current_date, cycle_restart_week = p_restart_week
+  set cycle_restart_date = (now() at time zone 'Asia/Kuala_Lumpur')::date, cycle_restart_week = p_restart_week
   where program.id = p_training_program_id and program.user_id = v_user_id
   returning program.id, program.cycle_restart_date, program.cycle_restart_week;
   if not found then raise exception 'Training programme is not available to this user'; end if;
@@ -169,6 +174,10 @@ begin
   set is_active = false
   where user_id = v_user_id and is_active;
 
+  -- Edit this literal date to the first Monday you actually start if
+  -- installing after 7 Dec 2026, or call
+  -- set_training_programme_cycle_restart(<programme id>, 1) right after
+  -- install instead of editing this file.
   insert into public.training_programs(user_id, name, start_date, is_active, programme_guidance)
   values (v_user_id, 'V3 – 12-Week Physique Lean Bulk', date '2026-12-07', true, jsonb_build_array(
     'Double progression within each exercise''s own rep and RIR range; add the configured increment only once every working set reaches the top of the range at or above the prescribed RIR floor.',

@@ -30,6 +30,12 @@ not the constraint — the constraint is simpler and purely sequential below:
    applied, since `install_vinesh_hypertrophy_v3_program()` does not exist
    before then.
 
+**Finish or explicitly abandon any in-progress V2 session before calling
+`install_vinesh_hypertrophy_v3_program()`** (step 6.2, not the 0017 apply
+itself — applying 0017's schema/functions never touches any session row).
+See "Open-session behavior" under section 6 for exactly what does and
+doesn't happen if you skip this.
+
 ## 1. Manual smoke test — migration 0016 (skip exercise), first
 
 This is still the **pending** test from the existing incident log, and it
@@ -127,6 +133,13 @@ the installer is the separate, deliberate step that deactivates whatever
 programme (V2) is currently active for your account and installs V3. Do that
 only when you are ready to start training on it (section 6).
 
+**`start_date` is hard-coded to `2026-12-07`** inside the installer. If you
+install after that date, either edit that literal in the file to the actual
+first Monday before applying, or leave it as-is and immediately call
+`select * from set_training_programme_cycle_restart(<the returned programme
+id>, 1);` right after installing — that re-anchors week counting to today
+without needing another migration.
+
 ### Post-migration verification checklist
 
 Run each check; all should pass before calling the migration done.
@@ -154,6 +167,40 @@ lint, `tsc --noEmit`, build) and confirm they pass against the deployed
 commit before proceeding.
 
 ## 6. V3 cutover, once 0017 is applied and verified and the code is deployed
+
+### Open-session behavior — read before step 2
+
+**Finish or explicitly abandon any in-progress (unfinished) V2 session
+before calling the installer.** What actually happens if you don't:
+
+- The installer only flips `training_programs.is_active`; it never reads or
+  writes `training_sessions`. An open V2 session is untouched — it is not
+  deleted, closed, or reassigned.
+- `start_or_resume_training_session` (0014) explicitly checks
+  `program.is_active`, so once V2 is deactivated you can no longer *start or
+  resume* a session against a V2 slot through that RPC.
+- However, `save_training_set_log`, `set_training_session_exercise_skipped`,
+  `confirm_training_session_substitution`, and `complete_training_session`
+  check only session ownership and `completed_at is null` — **none of them
+  check whether the session's programme is still active.** An already-open
+  V2 session therefore remains fully loggable and completable after V2 is
+  deactivated, for as long as it stays open, via any path that still has its
+  session id (the live page itself won't surface it once V3's slots are
+  what `resolveScheduledTrainingSlot` resolves to, but a stale browser
+  tab/bookmark to `/app/history/[sessionId]` or similar would still work).
+- This is not a data-integrity or cross-account risk — RLS and ownership
+  checks are unaffected by programme `is_active`. The real risk is
+  analytics coherence: `training_completed_sessions`/`training_muscle_volume`
+  scope by `user_id` and date only, not by programme, so if that orphaned
+  V2 session gets completed *after* switching to V3, its volume lands in
+  the same weekly rollups as V3 data from a programme you're no longer on.
+
+**I have not changed this behavior.** Options, if you want it handled
+differently, in increasing order of how invasive they are: (a) leave it —
+just follow the pre-check above manually each time; (b) have the installer
+raise an exception if an open session exists for the currently-active
+programme, forcing resolution first; (c) have the installer close/abandon
+it automatically. Tell me which (if any) you want before I implement one.
 
 1. Set `ENABLE_V3_TRAINING_ROLLOUT=true` alongside the existing
    `ENABLE_REBUILT_TRAINING=true` / `ENABLE_REBUILT_TRAINING_ROLLOUT=true` —
