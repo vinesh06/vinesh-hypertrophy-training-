@@ -5,6 +5,7 @@ import type {
   HistoricalTrainingSessionResult,
   HistoricalTrainingSessionSubmission,
   RebuiltTrainingProgram,
+  RebuiltPreviousPerformance,
   RebuiltTrainingSession,
   RebuiltTrainingSlot,
   RebuiltPreviousPerformanceState,
@@ -256,10 +257,9 @@ export type V3ProgrammeSelection =
 export async function loadV3RebuiltProgram(
   client: RebuiltTrainingClient,
 ): Promise<RebuiltDataResult<V3ProgrammeSelection>> {
-  const { data: v3Rows, error: programError } = await selectWithOptionalColumns(
-    (columns) => client.from("training_programs").select(columns).eq("name", VINESH_HYPERTROPHY_V3_PROGRAMME_NAME).limit(2),
-    "id, name, start_date, is_active, programme_guidance",
-    "cycle_restart_date, cycle_restart_week",
+  const { data: v3Rows, error: programError } = await withOptionalColumnFallback(
+    () => client.from("training_programs").select("id, name, start_date, is_active, programme_guidance, cycle_restart_date, cycle_restart_week").eq("name", VINESH_HYPERTROPHY_V3_PROGRAMME_NAME).limit(2),
+    () => client.from("training_programs").select("id, name, start_date, is_active, programme_guidance").eq("name", VINESH_HYPERTROPHY_V3_PROGRAMME_NAME).limit(2),
   );
   if (programError) return databaseFailure(programError);
   const programmeRows = (v3Rows || []) as RawRecord[];
@@ -330,9 +330,6 @@ export function v3ProgrammeSelectionMessage(selection: Exclude<V3ProgrammeSelect
   }
 }
 
-const SLOT_EXERCISE_COLUMNS = "id, role_key, is_default, exercise_id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions";
-const SESSION_EXERCISE_COLUMNS = "id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, skipped_at, skipped_reason, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions";
-
 /**
  * Columns added by the not-yet-applied 0017 proposal (`superset_group`,
  * `cycle_restart_date`/`cycle_restart_week`) are either display-only or
@@ -343,35 +340,45 @@ const SESSION_EXERCISE_COLUMNS = "id, training_slot_exercise_id, exercise_id, ex
  * column error (Postgres 42703) — this lets the current V2 live page keep
  * working even if this code is deployed before 0017 is applied, and self-
  * upgrades once it is, with no flag needed.
+ *
+ * Both query thunks must each use a literal `.select("...")` string, not a
+ * template literal built from a shared column list — supabase-js parses a
+ * literal select string at the type level to infer the exact row shape, and
+ * a non-literal (interpolated) string defeats that parser, cascading into
+ * `ParserError`/`GenericStringError` types everywhere the result is used.
+ * Confirmed by `tsc --noEmit` after an earlier, more DRY version of this
+ * helper broke exactly that way.
  */
-function isMissingColumnError(error: { code?: string; message?: string } | null) {
+function isMissingColumnError(error: { code?: string; message: string } | null) {
   return error?.code === "42703" || /column .* does not exist/i.test(error?.message || "");
 }
 
-async function selectWithOptionalColumns<T>(
-  query: (columns: string) => PromiseLike<{ data: T; error: { code?: string; message?: string } | null }>,
-  baseColumns: string,
-  optionalColumns: string,
+async function withOptionalColumnFallback<T>(
+  withExtraColumns: () => PromiseLike<{ data: T; error: { code?: string; message: string } | null }>,
+  withoutExtraColumns: () => PromiseLike<{ data: T; error: { code?: string; message: string } | null }>,
 ) {
-  const withOptional = await query(`${baseColumns}, ${optionalColumns}`);
-  if (!withOptional.error || !isMissingColumnError(withOptional.error)) return { ...withOptional, hasOptionalColumns: true };
-  const without = await query(baseColumns);
-  return { ...without, hasOptionalColumns: false };
+  const attempt = await withExtraColumns();
+  if (!attempt.error || !isMissingColumnError(attempt.error)) return attempt;
+  return await withoutExtraColumns();
 }
 
 export async function loadSlotAlternatives(
   client: RebuiltTrainingClient,
   trainingSlotId: string,
 ): Promise<RebuiltDataResult<TrainingAlternative[]>> {
-  const { data, error } = await selectWithOptionalColumns(
-    (columns) => client
+  const { data, error } = await withOptionalColumnFallback(
+    () => client
       .from("training_slot_exercises")
-      .select(`${columns}, exercise_library(id, display_name, description, logging_unit, equipment)`)
+      .select("id, role_key, is_default, exercise_id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, superset_group, working_set_prescriptions, exercise_library(id, display_name, description, logging_unit, equipment)")
       .eq("training_slot_id", trainingSlotId)
       .order("order_index")
       .order("is_default", { ascending: false }),
-    SLOT_EXERCISE_COLUMNS,
-    "superset_group",
+    () => client
+      .from("training_slot_exercises")
+      .select("id, role_key, is_default, exercise_id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions, exercise_library(id, display_name, description, logging_unit, equipment)")
+      .eq("training_slot_id", trainingSlotId)
+      .order("order_index")
+      .order("is_default", { ascending: false }),
   );
   if (error) return databaseFailure(error);
 
@@ -429,14 +436,17 @@ export async function loadRebuiltSession(
   if (sessionError) return databaseFailure(sessionError);
   if (!sessionRow) return failure("This training session is not available.");
 
-  const { data: exerciseRows, error: exerciseError } = await selectWithOptionalColumns(
-    (columns) => client
+  const { data: exerciseRows, error: exerciseError } = await withOptionalColumnFallback(
+    () => client
       .from("training_session_exercises")
-      .select(`${columns}, exercise_library!exercise_id(logging_unit)`)
+      .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, skipped_at, skipped_reason, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, superset_group, working_set_prescriptions, exercise_library!exercise_id(logging_unit)")
       .eq("training_session_id", sessionId)
       .order("order_index"),
-    SESSION_EXERCISE_COLUMNS,
-    "superset_group",
+    () => client
+      .from("training_session_exercises")
+      .select("id, training_slot_exercise_id, exercise_id, exercise_name_snapshot, selection_revision, skipped_at, skipped_reason, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, progression_increment_kg, prescription_label, execution_cue, working_set_prescriptions, exercise_library!exercise_id(logging_unit)")
+      .eq("training_session_id", sessionId)
+      .order("order_index"),
   );
   if (exerciseError) return databaseFailure(exerciseError);
 

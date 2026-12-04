@@ -161,7 +161,7 @@ function RebuiltWorkoutExerciseCard({
     rirTarget: exercise.rirTarget,
     progressionIncrementKg: exercise.progressionIncrementKg,
     workingSetPrescriptions: exercise.workingSetPrescriptions,
-  }, history, skipped);
+  }, history, { skipped });
   const targetDetail = targetModel.source === "programme"
     ? previousAmbiguity || (previousError
       ? "Previous performance could not be loaded. Follow the saved programme prescription; no load recommendation is shown."

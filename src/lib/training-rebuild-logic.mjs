@@ -128,8 +128,11 @@ export function selectPreviousComparablePerformance(sessions, trainingSlotId, ex
  * set scoping; an ambiguous session (more than one matching, non-skipped
  * session exercise) is dropped rather than guessed at, exactly as the single-
  * performance selector already refuses to guess. Returns performances in the
- * `{exerciseId, occurredOn, sets}` shape the coaching engine expects, newest
- * first, capped at `limit`.
+ * same `{sessionId, scheduledFor, completedAt, exerciseId, sets}` shape as
+ * selectPreviousComparablePerformance's "available" result, newest first,
+ * capped at `limit`.
+ *
+ * @returns {{ performances: { sessionId: string, scheduledFor: string, completedAt: string, exerciseId: string, sets: { set_kind: "warmup" | "working", set_number: number, load_kg: number | null, assistance_kg: number | null, reps: number, rir_actual: number | null }[] }[], ambiguousCount: number }}
  */
 export function selectRecentComparablePerformances(sessions, trainingSlotId, exerciseId, limit = 6) {
   const resolved = (sessions || [])
@@ -349,7 +352,27 @@ const v3Slots = [
   { weekday: 5, name: "Day 5 — Upper (Width + Chest)" },
 ];
 
-/** The V3 counterpart to classifyV2ProgrammeSelection, same contract and semantics, its own five-day schedule. */
+/** @typedef {{ kind: "not_installed" } | { kind: "other_active", programmeName: string }} V3ProgrammeAbsentSelection */
+/** @typedef {{ kind: "active" } | { kind: "inactive", programmeName: string } | { kind: "invalid", programmeName: string }} V3ProgrammePresentSelection */
+/** @typedef {V3ProgrammeAbsentSelection | V3ProgrammePresentSelection} V3ProgrammeSelectionStatus */
+
+/**
+ * @overload
+ * @param {{ programme: null, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V3ProgrammeAbsentSelection}
+ */
+/**
+ * @overload
+ * @param {{ programme: V2ProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V3ProgrammePresentSelection}
+ */
+/**
+ * The V3 counterpart to classifyV2ProgrammeSelection, same contract and
+ * semantics, its own five-day schedule.
+ *
+ * @param {{ programme: V2ProgrammeCandidate | null, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V3ProgrammeSelectionStatus}
+ */
 export function classifyV3ProgrammeSelection({ programme, otherActiveProgramme, slots = [] }) {
   if (!programme) {
     return otherActiveProgramme

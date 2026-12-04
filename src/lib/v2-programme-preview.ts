@@ -78,6 +78,7 @@ export const v2PreviewProgram: RebuiltTrainingProgram = {
     "Use a controlled eccentric of approximately 2–3 seconds on every movement. Warm-up sets are separate from the prescribed working sets.",
     "Preserve prescribed rest intervals and intensity techniques; do not add unplanned sets, drop sets, rest-pause sets, or failure work.",
   ],
+  cycleRestart: null,
 };
 
 export const v2PreviewSlotPlans = days.map(([weekday, name, trainingIntent, roles], dayIndex) => {
@@ -96,6 +97,7 @@ export const v2PreviewSlotPlans = days.map(([weekday, name, trainingIntent, role
       progressionIncrementKg: null,
       prescriptionLabel: isDefault ? role.label : displayName,
       executionCue: role.cue || null,
+      supersetGroup: null,
       workingSetPrescriptions: role.sets,
       exercise: { id: `local-v2-exercise-${role.key}-${suffix}`, displayName, description: null, loggingUnit: role.key === "hanging-leg-raise" ? "bodyweight" : "external_load_kg", equipment: [] },
     });
