@@ -16,7 +16,8 @@ Vinesh Hypertrophy Training is a mobile-first personal training log for a long-t
 
   If the rollout variable is unset, empty, or any value other than `true`, legacy behaviour remains active even if the original flag is `true`.
 - The reviewed V2 new-account provisioning proposal marks accounts created after it is applied as pending, then installs V2 through an authenticated server-gated path on their first `/app` visit. It never invokes the legacy bootstrap RPC. With either rollout flag disabled, provisioning is deferred without creating a legacy programme.
-- The latest known deployed commit is `21a7fb6`; its Vercel deployment was reported Ready. Production environment-variable values have not been independently verified. A Ready deployment does not prove every live page works.
+- Skip Exercise (`0016_training_session_exercise_skips.sql`) lets an active, unlogged exercise be explicitly skipped (with an optional reason) instead of saving fake `0 kg × 0 reps` sets; it creates no set log, volume, PR, or progression exposure, and a session can only complete once every exercise is logged or skipped.
+- `git log` at the time of this edit shows `b3d8cfa61129f33ee634b84cc48068a324e490d8` ("fix: correct workout history and progression guidance") as the latest local commit; its Vercel deployment status was not independently re-checked here. A Ready deployment does not prove every live page works, and production environment-variable values have not been independently verified.
 
 ## Approved V2 programme
 
@@ -41,6 +42,16 @@ V2_MOCK_WORKOUT=1 npm run dev
 Open `http://localhost:3000/v2-mock-workout`, choose a weekday, and start a mock session. Reloading the browser or selecting **Reset all mock state** discards all mock data; this route does not test Supabase RPC, RLS, triggers, or hosted history.
 
 The canonical hosted V2 forward migration is `0014_vinesh_hypertrophy_v2_forward.sql`. It was applied once to the reviewed hosted target without backfilling historical migration-ledger entries; do not replay it. `0013_vinesh_hypertrophy_v2.sql` is retained as the historical proposal/fixture from which the forward delta was derived. A legacy or other rebuilt programme must never be treated as V2 merely because it is active.
+
+## V3 — 12-Week Physique Lean Bulk (proposed, not applied)
+
+`supabase/proposals/0017_vinesh_hypertrophy_v3_12week_program.sql` is a **proposal only** for a new, separately-named five-day body-part split (Chest+Triceps / Back+Biceps / Legs+Arm Finisher / Shoulders+Arms / Upper Width+Chest, Monday–Friday) aimed at men's physique hypertrophy with an explicit 12-week calibration/progression/deload cycle. It has not been applied to the hosted project. See [docs/engineering/V3-ROLLOUT-RUNBOOK.md](docs/engineering/V3-ROLLOUT-RUNBOOK.md) for the required backup steps, post-migration verification checklist, and cutover order before it ever is.
+
+- V3 has its own rollout flag, `ENABLE_V3_TRAINING_ROLLOUT`, independent of `ENABLE_REBUILT_TRAINING_ROLLOUT` — a V2 rollback and a V3 rollout are never coupled to the same switch.
+- The progression engine (`src/lib/training-coach.mjs`) now implements the full eight-rule double-progression contract this program needs: exact RIR-range matching (already V2's canonical behaviour, unlike the legacy ±1-RIR-tolerance engine), load increases on a too-easy top set, a rebuild/10%-reduction path for reps below the bottom of the range, a three-session "stalled" flag distinct from the existing sharper decline signal, 2+ week recalibration, and a bodyweight exercise now suggests adding external load or a weighted variant instead of dead-ending on "maintain".
+- The 12-week calibration/progression/deload cycle (`src/lib/training-programme-cycle.mjs`) is computed purely from the programme's `start_date` in Malaysia local time (`Asia/Kuala_Lumpur`), never UTC, with an explicit "restart from week N" override (`set_training_programme_cycle_restart`) for when the calendar and the actual training cycle drift apart. A deload week is excluded from progression history, so the week after a deload compares against the last normal training week.
+- A new, display-only `superset_group` column on `training_slot_exercises`/`training_session_exercises` groups exercises like a curl + pushdown superset without changing ownership, RLS, or any write path.
+- `suggestSubstitutes` in `training-coach.mjs` still excludes weighted pull-ups and seated calf raise from its ad-hoc "suggest an alternative" list; V3 does not rely on that path for its own bodyweight-pull-up/lat-pulldown or standing-calf-raise choices, so there is no conflict.
 
 ## Stack and architecture
 
@@ -86,6 +97,7 @@ GROQ_API_KEY=
 GROQ_MODEL=openai/gpt-oss-20b
 ENABLE_REBUILT_TRAINING=false
 ENABLE_REBUILT_TRAINING_ROLLOUT=false
+ENABLE_V3_TRAINING_ROLLOUT=false
 ```
 
 `GROQ_API_KEY` is optional and server-only. Never commit `.env.local`, a service-role key, access token, or any secret. Public Supabase URL and publishable-key variables are intentionally browser-visible; authorization remains enforced by Supabase RLS.
@@ -97,6 +109,8 @@ Migrations live in [`supabase/migrations`](supabase/migrations) and must be appl
 - `0001`–`0004`: legacy foundation, ownership hardening, workout RPCs, and history/progress analytics.
 - `0005`–`0009`: programme refinements, muscle tracking, measurements, and athlete profile fields.
 - `0010_training_rebuild_foundation.sql`: the forward-only rebuilt training foundation described above.
+
+Reviewed but not auto-applied forward changes live in [`supabase/proposals`](supabase/proposals), not the ordered migrations sequence — applying one is always a separate, explicit, backed-up operation. `0014` (V2 forward delta) and `0015` (new-account provisioning) are applied; `0016` (skip exercise) is applied per the release log but its own file header still says proposal-only — do not replay it; `0017` (V3 programme) is drafted and **not applied**.
 
 See [supabase/README.md](supabase/README.md) for migration and security details.
 
