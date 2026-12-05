@@ -931,6 +931,70 @@ test("rebuilt dashboard does not duplicate an edited session and retains exact-d
   assert.deepEqual(state.workouts.find((workout) => workout.dayOfWeek === 4)?.rescheduledNames, ["Lower A + Abs"]);
 });
 
+test("rebuilt dashboard never marks a day before the programme's start_date as missed, even though it falls earlier in the same displayed week", () => {
+  // The programme starts mid-week (Wednesday 2026-12-09), so the Monday/
+  // Tuesday cells of that same displayed week (weekStart = Monday
+  // 2026-12-07) fall before the programme existed at all — nothing could
+  // have been trained on them, so they must render "scheduled" (the same
+  // neutral status a future day gets), never "missed".
+  const slots = [
+    { id: "day1", weekday: 1, name: "Day 1" }, // Mon 12-07, before start_date
+    { id: "day2", weekday: 2, name: "Day 2" }, // Tue 12-08, before start_date
+    { id: "day3", weekday: 3, name: "Day 3" }, // Wed 12-09, exactly start_date
+    { id: "day4", weekday: 5, name: "Day 4" }, // Fri 12-11, after start_date, before "today" (Sat), no session -> genuinely missed
+  ];
+  const state = buildRebuiltWeeklyCompletionState({
+    slots,
+    weekStart: "2026-12-07",
+    currentWeekday: 6, // Saturday
+    sessions: [],
+    programmeStartDate: "2026-12-09",
+  });
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 1)?.status, "scheduled", "Monday is before start_date, so it must not read as missed");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 2)?.status, "scheduled", "Tuesday is before start_date, so it must not read as missed");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 3)?.status, "missed", "Wednesday IS start_date, so it already belongs to the programme and is genuinely missed with no session");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 5)?.status, "missed", "a real missed day after start_date must still read as missed — the fix must not suppress genuine misses");
+});
+
+test("rebuilt dashboard without a programmeStartDate behaves exactly as before (backward compatible default)", () => {
+  const slots = [{ id: "day1", weekday: 1, name: "Day 1" }];
+  const state = buildRebuiltWeeklyCompletionState({
+    slots,
+    weekStart: "2026-12-07",
+    currentWeekday: 3,
+    sessions: [],
+  });
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 1)?.status, "missed", "omitting programmeStartDate must not change existing missed-day behaviour");
+});
+
+test("V3's Friday/Saturday schedule (Day 4 moved to Friday, Day 5 to Saturday) renders Saturday as Day 5 and Thursday as rest", () => {
+  const v3MovedSlots = [
+    { id: "day1", weekday: 1, name: "Day 1 — Chest + Triceps" },
+    { id: "day2", weekday: 2, name: "Day 2 — Back + Biceps" },
+    { id: "day3", weekday: 3, name: "Day 3 — Legs + Arm Finisher" },
+    { id: "day4", weekday: 5, name: "Day 4 — Shoulders + Arms" },
+    { id: "day5", weekday: 6, name: "Day 5 — Upper (Width + Chest)" },
+  ];
+  assert.deepEqual(
+    buildRebuiltTrainingWeek(v3MovedSlots).map(({ label, slot }) => [label, slot?.name || "Rest"]),
+    [
+      ["Monday", "Day 1 — Chest + Triceps"],
+      ["Tuesday", "Day 2 — Back + Biceps"],
+      ["Wednesday", "Day 3 — Legs + Arm Finisher"],
+      ["Thursday", "Rest"],
+      ["Friday", "Day 4 — Shoulders + Arms"],
+      ["Saturday", "Day 5 — Upper (Width + Chest)"],
+      ["Sunday", "Rest"],
+    ],
+  );
+  // And resolveScheduledTrainingSlot — what the Workout page actually calls
+  // for "today" — must resolve Saturday (6) to Day 5 and Thursday (4) to
+  // nothing (rest), with no Mon-Fri range restriction anywhere.
+  assert.equal(resolveScheduledTrainingSlot(v3MovedSlots, 6)?.name, "Day 5 — Upper (Width + Chest)");
+  assert.equal(resolveScheduledTrainingSlot(v3MovedSlots, 4), null);
+  assert.equal(resolveScheduledTrainingSlot(v3MovedSlots, 5)?.name, "Day 4 — Shoulders + Arms");
+});
+
 test("rebuilt dashboard volume counts primary mappings only", () => {
   assert.equal(rebuiltPrimaryExternalLoadVolume([
     { contribution: "primary", external_load_volume: 1200 },
@@ -1059,6 +1123,7 @@ test("rebuilt dashboard completion source contract uses the chronology-aware com
   assert.match(dashboard, /const rebuiltWeeklySessions = \(rebuiltWeeklySessionsResult\.data \|\| \[\]\) as RebuiltSession\[\];/);
   assert.match(dashboard, /rebuiltWeeklySessionsResult\.error \|\|\s*rebuiltActiveSessionResult\.error \|\|\s*rebuiltVolumeResult\.error/);
   assert.match(dashboard, /buildRebuiltWeeklyCompletionState\(\{/);
+  assert.match(dashboard, /programmeStartDate: rebuiltProgram\.program\.startDate/, "the week strip must tell the completion-state builder when the programme started, so earlier days in the same week never read as missed");
   assert.match(dashboard, /rebuiltCompletionState\.completedSessions/);
   assert.match(dashboard, /rebuiltPrimaryExternalLoadVolume/);
   assert.match(proposal, /select session\.id, session\.training_slot_id, session\.completed_at, coalesce\(session\.occurred_on, session\.scheduled_for\) as scheduled_for/);

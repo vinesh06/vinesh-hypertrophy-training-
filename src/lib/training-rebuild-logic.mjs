@@ -206,8 +206,16 @@ function isDateInMondayWeek(dateKey, weekStart) {
  * done on a different weekday than its programme slot is acknowledged as a
  * reschedule; it never completes the unrelated slot that happened to be
  * planned on that actual date. Session IDs are de-duplicated defensively.
+ *
+ * `programmeStartDate`, when provided, prevents a day that falls before the
+ * programme even existed from ever rendering as "missed" — that day's slot
+ * could not have been trained, so it is "scheduled" instead (the same
+ * neutral status a future day gets). This matters most right after
+ * installing a programme or changing its schedule: the displayed week can
+ * span dates earlier than start_date, and none of those are a missed
+ * workout.
  */
-export function buildRebuiltWeeklyCompletionState({ slots, sessions, weekStart, currentWeekday, activeSlotId = null }) {
+export function buildRebuiltWeeklyCompletionState({ slots, sessions, weekStart, currentWeekday, activeSlotId = null, programmeStartDate = null }) {
   const slotsById = new Map(slots.map((slot) => [slot.id, slot]));
   const completed = new Map();
   for (const session of sessions || []) {
@@ -250,11 +258,12 @@ export function buildRebuiltWeeklyCompletionState({ slots, sessions, weekStart, 
       if (exactSlotIds.has(slot.id)) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "completed", rescheduledNames };
       if (rescheduledNames?.length) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "rescheduled", rescheduledNames };
       if (slot.id === activeSlotId) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "in-progress" };
+      const beforeProgrammeStart = Boolean(programmeStartDate) && dateForWeekday(weekStart, weekday) < programmeStartDate;
       return {
         id: slot.id,
         dayOfWeek: weekday,
         name: slot.name,
-        status: ((weekday + 6) % 7) < ((currentWeekday + 6) % 7) ? "missed" : "scheduled",
+        status: !beforeProgrammeStart && ((weekday + 6) % 7) < ((currentWeekday + 6) % 7) ? "missed" : "scheduled",
       };
     }),
   };
