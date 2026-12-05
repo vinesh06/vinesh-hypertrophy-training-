@@ -303,10 +303,23 @@ const v2Slots = [
 ];
 
 /** @typedef {{ name: string, isActive: boolean }} V2ProgrammeCandidate */
+// Split by the literal isActive value (rather than one isActive: boolean
+// shape) so the overloads below can prove, at the type level, that a call
+// passing isActive: false can never produce "active" — matching what the
+// function body actually does. Without this split, TypeScript cannot tell
+// the two branches apart and treats every present-programme call as
+// capable of returning a bare, dataless { kind: "active" }, which is what
+// caused the real build failure (training-rebuild-data.ts needs each
+// call's return type to already rule "active" in or out correctly, not
+// paper over it with a cast at the call site).
+/** @typedef {{ name: string, isActive: true }} V2ActiveProgrammeCandidate */
+/** @typedef {{ name: string, isActive: false }} V2InactiveProgrammeCandidate */
 /** @typedef {{ name?: string | null } | null} V2OtherActiveProgramme */
 /** @typedef {{ weekday: number, name: string }} V2ProgrammeScheduleSlot */
 /** @typedef {{ kind: "not_installed" } | { kind: "other_active", programmeName: string }} V2ProgrammeAbsentSelection */
-/** @typedef {{ kind: "active" } | { kind: "inactive", programmeName: string } | { kind: "invalid", programmeName: string }} V2ProgrammePresentSelection */
+/** @typedef {{ kind: "other_active", programmeName: string } | { kind: "inactive", programmeName: string }} V2ProgrammeInactiveSelection */
+/** @typedef {{ kind: "active" } | { kind: "invalid", programmeName: string }} V2ProgrammeActiveCandidateSelection */
+/** @typedef {V2ProgrammeInactiveSelection | V2ProgrammeActiveCandidateSelection} V2ProgrammePresentSelection */
 /** @typedef {V2ProgrammeAbsentSelection | V2ProgrammePresentSelection} V2ProgrammeSelectionStatus */
 
 /**
@@ -316,8 +329,13 @@ const v2Slots = [
  */
 /**
  * @overload
- * @param {{ programme: V2ProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
- * @returns {V2ProgrammePresentSelection}
+ * @param {{ programme: V2InactiveProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V2ProgrammeInactiveSelection}
+ */
+/**
+ * @overload
+ * @param {{ programme: V2ActiveProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V2ProgrammeActiveCandidateSelection}
  */
 /**
  * Classify an owner-scoped rebuilt-programme read before any V2 screen uses
@@ -333,7 +351,17 @@ export function classifyV2ProgrammeSelection({ programme, otherActiveProgramme, 
       ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
       : { kind: "not_installed" };
   }
-  if (!programme.isActive) return { kind: "inactive", programmeName: programme.name };
+  if (!programme.isActive) {
+    // A V2 row survives deactivation (e.g. switching to V3) rather than
+    // being deleted, so this branch is reached just as often as the
+    // "no row at all" branch above when some other programme has taken
+    // over — it must make the same otherActiveProgramme check, or an
+    // account that switched programmes falls into "V2 inactive" instead
+    // of "some other programme is active".
+    return otherActiveProgramme
+      ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
+      : { kind: "inactive", programmeName: programme.name };
+  }
   const expected = new Set(v2Slots.map((slot) => `${slot.weekday}:${slot.name}`));
   const actual = new Set((slots || []).map((slot) => `${slot.weekday}:${slot.name}`));
   if (actual.size !== expected.size || [...expected].some((slot) => !actual.has(slot))) {
@@ -353,7 +381,9 @@ const v3Slots = [
 ];
 
 /** @typedef {{ kind: "not_installed" } | { kind: "other_active", programmeName: string }} V3ProgrammeAbsentSelection */
-/** @typedef {{ kind: "active" } | { kind: "inactive", programmeName: string } | { kind: "invalid", programmeName: string }} V3ProgrammePresentSelection */
+/** @typedef {{ kind: "other_active", programmeName: string } | { kind: "inactive", programmeName: string }} V3ProgrammeInactiveSelection */
+/** @typedef {{ kind: "active" } | { kind: "invalid", programmeName: string }} V3ProgrammeActiveCandidateSelection */
+/** @typedef {V3ProgrammeInactiveSelection | V3ProgrammeActiveCandidateSelection} V3ProgrammePresentSelection */
 /** @typedef {V3ProgrammeAbsentSelection | V3ProgrammePresentSelection} V3ProgrammeSelectionStatus */
 
 /**
@@ -363,8 +393,13 @@ const v3Slots = [
  */
 /**
  * @overload
- * @param {{ programme: V2ProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
- * @returns {V3ProgrammePresentSelection}
+ * @param {{ programme: V2InactiveProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V3ProgrammeInactiveSelection}
+ */
+/**
+ * @overload
+ * @param {{ programme: V2ActiveProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V3ProgrammeActiveCandidateSelection}
  */
 /**
  * The V3 counterpart to classifyV2ProgrammeSelection, same contract and
@@ -379,7 +414,14 @@ export function classifyV3ProgrammeSelection({ programme, otherActiveProgramme, 
       ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
       : { kind: "not_installed" };
   }
-  if (!programme.isActive) return { kind: "inactive", programmeName: programme.name };
+  if (!programme.isActive) {
+    // Symmetric with classifyV2ProgrammeSelection: a V3 row also survives
+    // deactivation (e.g. rolling back to V2), so the rollback case must
+    // report "V2 is active" here, not "V3 inactive".
+    return otherActiveProgramme
+      ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
+      : { kind: "inactive", programmeName: programme.name };
+  }
   const expected = new Set(v3Slots.map((slot) => `${slot.weekday}:${slot.name}`));
   const actual = new Set((slots || []).map((slot) => `${slot.weekday}:${slot.name}`));
   if (actual.size !== expected.size || [...expected].some((slot) => !actual.has(slot))) {

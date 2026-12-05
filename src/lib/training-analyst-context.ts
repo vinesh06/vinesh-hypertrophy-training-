@@ -1,6 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { loadSlotAlternatives, loadV2RebuiltProgram, v2ProgrammeSelectionMessage } from "./training-rebuild-data";
+import { loadActiveRebuiltProgramme, loadSlotAlternatives } from "./training-rebuild-data";
 import { recommendProgression, suggestSubstitutes, summarizeMuscleCredit } from "./training-coach.mjs";
 import { localDateKey, localDayOfWeek, localWeekStart, addDaysToDateKey } from "./training-calendar";
 import type { TrainingAlternative, TrainingWorkingSetPrescription } from "./training-rebuild-types";
@@ -60,11 +60,11 @@ export async function loadAnalystEvidence(
       legacySummary: { records: (records.data || []).slice(0, 8) },
       limitations: ["Legacy aggregates only: no rebuilt or cross-catalogue performance comparison.", "Legacy completion count is limited to the latest 100 completed sessions.", "No exercise-level next-session targets without rebuilt prescription and actual-exercise history."] };
   }
-  const programme = await loadV2RebuiltProgram(client);
+  const programme = await loadActiveRebuiltProgramme(client);
   if (programme.error) {
     throw new Error("Training evidence is unavailable.");
   }
-  if (programme.data.kind !== "active") return { ...base, limitations: [v2ProgrammeSelectionMessage(programme.data)] };
+  if (programme.data.status !== "active") return { ...base, limitations: [programme.data.message] };
   const { program, slots } = programme.data;
   const options = await Promise.all(slots.map(async (slot) => {
     const result = await loadSlotAlternatives(client, slot.id);

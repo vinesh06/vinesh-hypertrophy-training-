@@ -21,6 +21,7 @@ import {
   VINESH_HYPERTROPHY_V2_PROGRAMME_NAME,
   VINESH_HYPERTROPHY_V3_PROGRAMME_NAME,
   classifyV2ProgrammeSelection,
+  classifyV3ProgrammeSelection,
   recentHistoryOptions,
   selectPreviousComparablePerformance,
 } from "../src/lib/training-rebuild-logic.mjs";
@@ -294,6 +295,30 @@ test("V2 programme selection never treats another rebuilt programme as V2", () =
   assert.equal(classifyV2ProgrammeSelection({ programme: v2, otherActiveProgramme: null, slots: v2Slots.slice(0, -1) }).kind, "invalid");
 });
 
+test("V2 programme selection reports other_active, not inactive, when the (surviving, deactivated) V2 row coexists with another active programme — the real post-V3-install state, not just the no-V2-row-at-all case", () => {
+  // This is the production bug: install_vinesh_hypertrophy_v3_program()
+  // deliberately deactivates V2 rather than deleting it, so after
+  // switching to V3 there IS a V2 row (isActive: false) AND another
+  // active programme. Before the fix, the isActive:false branch never
+  // looked at otherActiveProgramme at all and always returned "inactive"
+  // regardless, so every screen rendered "V2 is installed but inactive"
+  // instead of recognizing V3 was active.
+  const inactiveV2 = { name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, isActive: false };
+  assert.deepEqual(
+    classifyV2ProgrammeSelection({ programme: inactiveV2, otherActiveProgramme: { name: "V3 – 12-Week Physique Lean Bulk" } }),
+    { kind: "other_active", programmeName: "V3 – 12-Week Physique Lean Bulk" },
+  );
+  // Symmetric case for V3: an inactive V3 row (e.g. after rolling back to
+  // V2) must report other_active, not "V3 inactive", when V2 is active.
+  const inactiveV3 = { name: "V3 – 12-Week Physique Lean Bulk", isActive: false };
+  assert.deepEqual(
+    classifyV3ProgrammeSelection({ programme: inactiveV3, otherActiveProgramme: { name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME } }),
+    { kind: "other_active", programmeName: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME },
+  );
+  // And the original no-other-programme inactive case must still hold.
+  assert.deepEqual(classifyV2ProgrammeSelection({ programme: inactiveV2, otherActiveProgramme: null }), { kind: "inactive", programmeName: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME });
+});
+
 test("new-account V2 provisioning is marker-scoped, authenticated, and rollout-gated", async () => {
   const proposal = await readFile(new URL("../supabase/proposals/0015_v2_new_account_provisioning.sql", import.meta.url), "utf8");
   const route = await readFile(new URL("../src/app/api/training/v2-provision/route.ts", import.meta.url), "utf8");
@@ -341,7 +366,19 @@ test("flag-off onboarding hides the legacy installer only for pending V2 account
   assert.match(home, /!pendingV2Provisioning && !pendingV2ProvisioningResult\.error/);
 });
 
-test("every rebuilt V2 consumer uses the explicit V2 selector", async () => {
+test("every rebuilt programme consumer uses the shared active-programme resolver, not a hand-rolled V2-then-V3 fallback", async () => {
+  // Historically each of these screens called loadV2RebuiltProgram
+  // directly and was expected to never touch a shared "generic active
+  // programme" lookup (that guard lived right here). That design is what
+  // caused the real production bug this test now guards against instead:
+  // after switching to V3, V2's row survives deactivation rather than
+  // being deleted, so each screen's own hand-rolled "is V2 active?"
+  // check had to independently know to also ask "is something else
+  // active?" — Workout got that fallback, Plan/Home/Progress/the
+  // historical-workout form/the AI analyst did not, and each one showed
+  // "V2 is installed but inactive" instead of the active V3 programme.
+  // loadActiveRebuiltProgramme centralizes that fallback once so every
+  // consumer resolves the same way and cannot drift apart again.
   const files = [
     "../src/components/workout/rebuilt-workout-live-local.tsx",
     "../src/app/app/program/page.tsx",
@@ -352,12 +389,17 @@ test("every rebuilt V2 consumer uses the explicit V2 selector", async () => {
   ];
   for (const file of files) {
     const source = await readFile(new URL(file, import.meta.url), "utf8");
-    assert.match(source, /loadV2RebuiltProgram/, `${file} must use the explicit V2 selector`);
-    assert.doesNotMatch(source, /loadActiveRebuiltProgram/, `${file} must not use the generic rebuilt selector`);
+    assert.match(source, /loadActiveRebuiltProgramme/, `${file} must use the shared active-programme resolver`);
+    assert.doesNotMatch(source, /loadV2RebuiltProgram|loadV3RebuiltProgram/, `${file} must not call the per-version selectors directly — only loadActiveRebuiltProgramme should`);
   }
   const adapter = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
   assert.match(adapter, /\.eq\("name", VINESH_HYPERTROPHY_V2_PROGRAMME_NAME\)/);
   assert.match(adapter, /\.neq\("name", VINESH_HYPERTROPHY_V2_PROGRAMME_NAME\)/);
+  // loadActiveRebuiltProgramme itself is the one allowed place that calls
+  // both per-version selectors, and only loadV3RebuiltProgram after V2
+  // itself reports another programme is active.
+  assert.match(adapter, /export async function loadActiveRebuiltProgramme[\s\S]*?const v2 = await loadV2RebuiltProgram\(client\);/);
+  assert.match(adapter, /v2\.data\.kind === "other_active"[\s\S]*?const v3 = await loadV3RebuiltProgram\(client\);/);
 });
 
 test("unapplied historical-workout proposal is atomic, authenticated, and does not backfill dates", async () => {
@@ -1338,14 +1380,13 @@ test("recentHistoryOptions only populates deload-exclusion options for V3; V2 al
   assert.deepEqual(recentHistoryOptions(null), {});
 });
 
-test("the live workout component tries V2's explicit selector first, falling back to V3's equally explicit one only when V2 itself reports another programme is active", async () => {
+test("the live workout component resolves its programme through the shared active-programme resolver and builds programmeContext from whichever version comes back", async () => {
   const source = await readFile(new URL("../src/components/workout/rebuilt-workout-live-local.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /loadActiveRebuiltProgram/, "must not introduce a generic, under-validated active-programme lookup");
-  assert.match(source, /const v2 = await loadV2RebuiltProgram\(client\);/);
-  assert.match(source, /v2\.data\.kind === "other_active"/, "V3 is only ever checked after V2 itself says some other programme is active");
-  assert.match(source, /const v3 = await loadV3RebuiltProgram\(client\);/);
-  assert.match(source, /setProgrammeContext\(\{ kind: "v3", startDate: v3\.data\.program\.startDate, cycleRestart: v3\.data\.program\.cycleRestart \}\)/);
-  assert.match(source, /setProgrammeContext\(\{ kind: "v2", startDate: v2\.data\.program\.startDate, cycleRestart: null \}\)/, "V2 must always store a null cycleRestart");
+  assert.doesNotMatch(source, /loadV2RebuiltProgram|loadV3RebuiltProgram/, "must not call the per-version selectors directly — only loadActiveRebuiltProgramme should");
+  assert.match(source, /const active = await loadActiveRebuiltProgramme\(client\);/);
+  assert.match(source, /active\.data\.status === "active"/);
+  assert.match(source, /setProgrammeContext\(\{ kind: active\.data\.version, startDate: active\.data\.program\.startDate, cycleRestart: active\.data\.program\.cycleRestart \}\)/, "must build programmeContext from whichever version (v2 or v3) loadActiveRebuiltProgramme resolved, not a hand-rolled v2/v3 branch");
+  assert.match(source, /active\.data\.neverInstalled/, "the install-V2 button must only show when nothing has ever been installed at all");
   // Both call sites — page start (`start()`) and the exercise-substitution
   // path — must run their history fetch through the same deload-aware
   // options, not a hand-rolled or omitted one.
@@ -1428,6 +1469,187 @@ test("integration: the exact chain the live page runs — V2 reports another pro
   const week8 = recommendProgression(prescription, history, { now: "2027-01-25" });
   assert.equal(week8.decision, "increase_reps", "week 8, reached through the full page-level chain, must build on week 6's 9/9/9");
   assert.deepEqual(week8.targets.map((set) => set.reps), [10, 10, 10]);
+});
+
+function v3SlotRows() {
+  return [
+    { id: "slot-1", program_id: "prog-v3", weekday: 1, name: "Day 1 — Chest + Triceps", training_intent: "x", order_index: 1 },
+    { id: "slot-2", program_id: "prog-v3", weekday: 2, name: "Day 2 — Back + Biceps", training_intent: "x", order_index: 2 },
+    { id: "slot-3", program_id: "prog-v3", weekday: 3, name: "Day 3 — Legs + Arm Finisher", training_intent: "x", order_index: 3 },
+    { id: "slot-4", program_id: "prog-v3", weekday: 4, name: "Day 4 — Shoulders + Arms", training_intent: "x", order_index: 4 },
+    { id: "slot-5", program_id: "prog-v3", weekday: 5, name: "Day 5 — Upper (Width + Chest)", training_intent: "x", order_index: 5 },
+  ];
+}
+
+function v2SlotRows() {
+  return [
+    { id: "v2-slot-1", program_id: "prog-v2", weekday: 1, name: "Upper A", training_intent: "x", order_index: 1 },
+    { id: "v2-slot-2", program_id: "prog-v2", weekday: 2, name: "Lower A", training_intent: "x", order_index: 2 },
+    { id: "v2-slot-3", program_id: "prog-v2", weekday: 4, name: "Upper B", training_intent: "x", order_index: 3 },
+    { id: "v2-slot-4", program_id: "prog-v2", weekday: 5, name: "Lower B", training_intent: "x", order_index: 4 },
+    { id: "v2-slot-5", program_id: "prog-v2", weekday: 6, name: "Specialization", training_intent: "x", order_index: 5 },
+  ];
+}
+
+function slotExerciseRow(slotId, orderIndex, overrides = {}) {
+  return {
+    id: `se-${slotId}-${orderIndex}`,
+    training_slot_id: slotId,
+    role_key: overrides.role_key || `role-${orderIndex}`,
+    is_default: true,
+    exercise_id: `ex-${slotId}-${orderIndex}`,
+    order_index: orderIndex,
+    target_sets: 3,
+    rep_min: 8,
+    rep_max: 12,
+    rir_target: 1,
+    rest_seconds: 90,
+    progression_increment_kg: 2.5,
+    prescription_label: null,
+    execution_cue: null,
+    superset_group: overrides.superset_group ?? null,
+    working_set_prescriptions: [],
+    exercise_library: { id: `ex-${slotId}-${orderIndex}`, display_name: `Exercise ${orderIndex}`, description: null, logging_unit: "external_load_kg", equipment: [] },
+  };
+}
+
+test("integration: the real post-install state (V2 row still present but inactive, V3 row active with 5 slots and 47 exercise rows including Day 3's superset pair) — V2 loader reports other_active, V3 loader reports active, and the shared resolver every screen uses resolves to V3", async () => {
+  const { loadV2RebuiltProgram, loadV3RebuiltProgram, loadActiveRebuiltProgramme, loadSlotAlternatives } = await mockedTrainingRebuildData();
+  const v3Slots = v3SlotRows();
+  // Per-day exercise row counts match the real 0017 seed exactly (8, 9,
+  // 10, 11, 9 = 47), confirmed against production via the Supabase MCP
+  // earlier in this investigation. Day 3 (slot-3) includes the real
+  // arm-finisher superset pair sharing superset_group "day3-arm-finisher".
+  const perSlotCounts = { "slot-1": 8, "slot-2": 9, "slot-3": 10, "slot-4": 11, "slot-5": 9 };
+  const trainingSlotExercises = Object.entries(perSlotCounts).flatMap(([slotId, count]) =>
+    Array.from({ length: count }, (_, index) => {
+      const orderIndex = index + 1;
+      if (slotId === "slot-3" && orderIndex >= count - 1) {
+        return slotExerciseRow(slotId, orderIndex, { role_key: orderIndex === count - 1 ? "arm-finisher-curl" : "arm-finisher-pushdown", superset_group: "day3-arm-finisher" });
+      }
+      return slotExerciseRow(slotId, orderIndex);
+    }),
+  );
+  const tables = {
+    training_programs: [
+      // V2 survives V3 install deactivated, not deleted — this is the
+      // exact row shape install_vinesh_hypertrophy_v3_program() leaves
+      // behind, which is what the pre-fix code never checked for.
+      { id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: false, start_date: "2026-10-19", programme_guidance: [] },
+      { id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: true, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null },
+    ],
+    training_program_slots: v3Slots,
+    training_slot_exercises: trainingSlotExercises,
+  };
+  const client = fakeProgrammeClient(tables);
+
+  const v2 = await loadV2RebuiltProgram(client);
+  assert.equal(v2.data.kind, "other_active", "V2's own selector must report some other programme is active, not 'inactive'");
+  assert.equal(v2.data.programmeName, VINESH_HYPERTROPHY_V3_PROGRAMME_NAME);
+
+  const v3 = await loadV3RebuiltProgram(client);
+  assert.equal(v3.data.kind, "active");
+  assert.equal(v3.data.slots.length, 5);
+
+  // This is what Workout, Plan, Home, Progress, the historical-workout
+  // form, and the AI analyst context all now call — a single resolution
+  // point, so none of them can independently drift back into this bug.
+  const active = await loadActiveRebuiltProgramme(client);
+  assert.equal(active.error, null);
+  assert.equal(active.data.status, "active");
+  assert.equal(active.data.version, "v3");
+  assert.equal(active.data.program.name, VINESH_HYPERTROPHY_V3_PROGRAMME_NAME);
+  assert.equal(active.data.slots.length, 5);
+
+  // Plan page's exact per-slot fetch, summed, must total 47 — and Day 3's
+  // superset pair must survive decoding with a matching supersetGroup.
+  const slotPlans = await Promise.all(active.data.slots.map(async (slot) => ({ slot, alternatives: await loadSlotAlternatives(client, slot.id) })));
+  const totalExerciseRows = slotPlans.reduce((sum, plan) => sum + plan.alternatives.data.length, 0);
+  assert.equal(totalExerciseRows, 47, "Plan page must render all 47 V3 exercise rows across its 5 days");
+  const day3 = slotPlans.find((plan) => plan.slot.name === "Day 3 — Legs + Arm Finisher");
+  const day3Superset = day3.alternatives.data.filter((alternative) => alternative.supersetGroup === "day3-arm-finisher");
+  assert.equal(day3Superset.length, 2, "Day 3's arm-finisher pair must decode with its shared superset_group intact");
+});
+
+test("integration: the rollback case (V2 reactivated, V3 deactivated) — the shared resolver must resolve back to V2, proving scripts/rollback-v3-installer-vinesh12.sql's effect still renders correctly", async () => {
+  const { loadActiveRebuiltProgramme } = await mockedTrainingRebuildData();
+  const tables = {
+    training_programs: [
+      { id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: true, start_date: "2026-10-19", programme_guidance: [] },
+      { id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: false, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null },
+    ],
+    training_program_slots: v2SlotRows(),
+  };
+  const client = fakeProgrammeClient(tables);
+  const active = await loadActiveRebuiltProgramme(client);
+  assert.equal(active.error, null);
+  assert.equal(active.data.status, "active");
+  assert.equal(active.data.version, "v2");
+  assert.equal(active.data.program.name, VINESH_HYPERTROPHY_V2_PROGRAMME_NAME);
+  assert.equal(active.data.slots.length, 5);
+});
+
+test("regression: loadV2RebuiltProgram/loadV3RebuiltProgram never return a bare { kind: \"active\" } without program+slots — the shape that failed Vercel's TypeScript check (TS2322) when the inactive-row branch was first added", async () => {
+  // The inactive-row branches in loadV2RebuiltProgram/loadV3RebuiltProgram
+  // call classifyV2/V3ProgrammeSelection with an inactive candidate and
+  // forward its result directly. If that call's declared return type ever
+  // again includes a dataless { kind: "active" } (e.g. a future refactor
+  // loosens the overloads added to fix this), `next build`'s type check
+  // would fail the same way it did here — but this test catches the
+  // runtime shape directly, so a regression is caught by `npm test` too,
+  // not only by a production build.
+  function assertActiveResultIsComplete(result, label) {
+    assert.equal(result.error, null, `${label}: must not error`);
+    if (result.data.kind === "active") {
+      assert.ok(result.data.program && typeof result.data.program === "object", `${label}: an "active" result must carry program`);
+      for (const field of ["id", "name", "startDate", "programmeGuidance", "cycleRestart"]) {
+        assert.ok(field in result.data.program, `${label}: program is missing "${field}"`);
+      }
+      assert.ok(Array.isArray(result.data.slots), `${label}: an "active" result must carry its slots array`);
+    } else {
+      assert.ok(["not_installed", "other_active", "inactive", "invalid"].includes(result.data.kind), `${label}: unexpected kind "${result.data.kind}"`);
+    }
+  }
+
+  const { loadV2RebuiltProgram, loadV3RebuiltProgram } = await mockedTrainingRebuildData();
+
+  // The exact real-world state that broke the build: a V2 row survives
+  // deactivation while V3 is active.
+  const v2InactiveV3Active = {
+    training_programs: [
+      { id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: false, start_date: "2026-10-19", programme_guidance: [] },
+      { id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: true, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null },
+    ],
+  };
+  const v2Result = await loadV2RebuiltProgram(fakeProgrammeClient(v2InactiveV3Active));
+  assert.equal(v2Result.data.kind, "other_active");
+  assertActiveResultIsComplete(v2Result, "V2 loader, inactive-row branch");
+
+  // Symmetric rollback state: V3 row survives deactivation while V2 is active.
+  const v3InactiveV2Active = {
+    training_programs: [
+      { id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: true, start_date: "2026-10-19", programme_guidance: [] },
+      { id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: false, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null },
+    ],
+  };
+  const v3Result = await loadV3RebuiltProgram(fakeProgrammeClient(v3InactiveV2Active));
+  assert.equal(v3Result.data.kind, "other_active");
+  assertActiveResultIsComplete(v3Result, "V3 loader, inactive-row branch");
+
+  // And the genuinely-active cases must still carry full program + slots.
+  const v2ActiveResult = await loadV2RebuiltProgram(fakeProgrammeClient({
+    training_programs: [{ id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: true, start_date: "2026-10-19", programme_guidance: [] }],
+    training_program_slots: v2SlotRows(),
+  }));
+  assert.equal(v2ActiveResult.data.kind, "active");
+  assertActiveResultIsComplete(v2ActiveResult, "V2 loader, active row");
+
+  const v3ActiveResult = await loadV3RebuiltProgram(fakeProgrammeClient({
+    training_programs: [{ id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: true, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null }],
+    training_program_slots: v3SlotRows(),
+  }));
+  assert.equal(v3ActiveResult.data.kind, "active");
+  assertActiveResultIsComplete(v3ActiveResult, "V3 loader, active row");
 });
 
 test("deployment safety: a missing superset_group column (0017 not yet applied) falls back gracefully instead of failing the whole query", async () => {

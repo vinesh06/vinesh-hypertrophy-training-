@@ -204,7 +204,19 @@ export async function loadV2RebuiltProgram(
 
   const program = programmeRows[0];
   if (!Boolean(program.is_active)) {
-    return { data: { kind: "inactive", programmeName: text(program.name) || VINESH_HYPERTROPHY_V2_PROGRAMME_NAME }, error: null };
+    const { data: otherRows, error: otherError } = await client
+      .from("training_programs")
+      .select("name")
+      .eq("is_active", true)
+      .neq("name", VINESH_HYPERTROPHY_V2_PROGRAMME_NAME)
+      .limit(1);
+    if (otherError) return databaseFailure(otherError);
+    const otherProgramRow = (otherRows || [])[0];
+    const selection = classifyV2ProgrammeSelection({
+      programme: { name: text(program.name), isActive: false },
+      otherActiveProgramme: otherProgramRow ? asRecord(otherProgramRow) : null,
+    });
+    return { data: selection, error: null };
   }
   const { data: slotRows, error: slotError } = await client
     .from("training_program_slots")
@@ -282,7 +294,19 @@ export async function loadV3RebuiltProgram(
 
   const program = programmeRows[0];
   if (!Boolean(program.is_active)) {
-    return { data: { kind: "inactive", programmeName: text(program.name) || VINESH_HYPERTROPHY_V3_PROGRAMME_NAME }, error: null };
+    const { data: otherRows, error: otherError } = await client
+      .from("training_programs")
+      .select("name")
+      .eq("is_active", true)
+      .neq("name", VINESH_HYPERTROPHY_V3_PROGRAMME_NAME)
+      .limit(1);
+    if (otherError) return databaseFailure(otherError);
+    const otherProgramRow = (otherRows || [])[0];
+    const selection = classifyV3ProgrammeSelection({
+      programme: { name: text(program.name), isActive: false },
+      otherActiveProgramme: otherProgramRow ? asRecord(otherProgramRow) : null,
+    });
+    return { data: selection, error: null };
   }
   const { data: slotRows, error: slotError } = await client
     .from("training_program_slots")
@@ -328,6 +352,58 @@ export function v3ProgrammeSelectionMessage(selection: Exclude<V3ProgrammeSelect
     case "inactive": return "V3 is installed but inactive. It will not be reinstalled or activated automatically.";
     case "invalid": return "V3 is installed but its required five-day schedule is invalid. No workout can be started.";
   }
+}
+
+export type ActiveRebuiltProgramme =
+  | { status: "active"; version: "v2" | "v3"; program: RebuiltTrainingProgram; slots: RebuiltTrainingSlot[] }
+  // neverInstalled is true only when neither V2 nor any other rebuilt
+  // programme has ever been installed for this account at all — the one
+  // case where a screen should offer to install V2 or show a plain
+  // "nothing installed yet" empty state, rather than an explicit error
+  // (inactive, invalid schedule, some other installed-but-inactive
+  // programme, etc., all of which must never be silently reinstalled or
+  // activated).
+  | { status: "unavailable"; message: string; neverInstalled: boolean };
+
+/**
+ * The single entry point every rebuilt-training screen must use to find
+ * which programme (V2 or V3) is actually active for the current user,
+ * instead of each screen re-deriving the same V2-then-V3 fallback on its
+ * own and risking drift between them. V2 is checked first — the
+ * long-established canonical check, no behaviour change for any
+ * V2-only account — and only when V2 itself reports "some other rebuilt
+ * programme is active" is V3's own, equally explicit, equally
+ * schedule-validated selector asked to confirm it. Every programme this
+ * ever treats as current still passes its own full identity+schedule
+ * check in loadV2RebuiltProgram or loadV3RebuiltProgram; this never
+ * introduces a generic, under-validated "whichever programme is active"
+ * lookup.
+ */
+export async function loadActiveRebuiltProgramme(
+  client: RebuiltTrainingClient,
+): Promise<RebuiltDataResult<ActiveRebuiltProgramme>> {
+  const v2 = await loadV2RebuiltProgram(client);
+  if (v2.error) return v2;
+
+  if (v2.data.kind === "active") {
+    return { data: { status: "active", version: "v2", program: v2.data.program, slots: v2.data.slots }, error: null };
+  }
+
+  if (v2.data.kind === "other_active") {
+    const v3 = await loadV3RebuiltProgram(client);
+    if (v3.error) return v3;
+    if (v3.data.kind === "active") {
+      return { data: { status: "active", version: "v3", program: v3.data.program, slots: v3.data.slots }, error: null };
+    }
+    // Some other (non-V2, non-V3) programme is active — not representable
+    // by either explicit selector, and never "never installed".
+    return {
+      data: { status: "unavailable", message: v3.data.kind === "not_installed" ? v2ProgrammeSelectionMessage(v2.data) : v3ProgrammeSelectionMessage(v3.data), neverInstalled: false },
+      error: null,
+    };
+  }
+
+  return { data: { status: "unavailable", message: v2ProgrammeSelectionMessage(v2.data), neverInstalled: v2.data.kind === "not_installed" }, error: null };
 }
 
 /**
