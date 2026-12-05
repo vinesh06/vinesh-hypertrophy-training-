@@ -319,6 +319,61 @@ test("V2 programme selection reports other_active, not inactive, when the (survi
   assert.deepEqual(classifyV2ProgrammeSelection({ programme: inactiveV2, otherActiveProgramme: null }), { kind: "inactive", programmeName: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME });
 });
 
+test("V3 schedule validation accepts any 5 distinct weekdays in the right chronological Day 1-5 order, not just the original Mon-Fri install default", () => {
+  // The real production bug: classifyV3ProgrammeSelection used to require
+  // an EXACT weekday:name pair (Day 4 at weekday 4, Day 5 at weekday 5
+  // specifically). Moving Day 4/Day 5 to Fri/Sat made every screen read
+  // the programme as "invalid" even though it still has exactly 5 slots
+  // with the right 5 names in the right relative order.
+  const v3Active = { name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, isActive: true };
+  const monFriSat = [
+    { weekday: 1, name: "Day 1 — Chest + Triceps" },
+    { weekday: 2, name: "Day 2 — Back + Biceps" },
+    { weekday: 3, name: "Day 3 — Legs + Arm Finisher" },
+    { weekday: 5, name: "Day 4 — Shoulders + Arms" },
+    { weekday: 6, name: "Day 5 — Upper (Width + Chest)" },
+  ];
+  assert.equal(classifyV3ProgrammeSelection({ programme: v3Active, otherActiveProgramme: null, slots: monFriSat }).kind, "active", "Mon/Tue/Wed/Fri/Sat must be a valid V3 schedule");
+
+  // The original Mon-Fri default must still validate too (no regression).
+  const monFri = [
+    { weekday: 1, name: "Day 1 — Chest + Triceps" },
+    { weekday: 2, name: "Day 2 — Back + Biceps" },
+    { weekday: 3, name: "Day 3 — Legs + Arm Finisher" },
+    { weekday: 4, name: "Day 4 — Shoulders + Arms" },
+    { weekday: 5, name: "Day 5 — Upper (Width + Chest)" },
+  ];
+  assert.equal(classifyV3ProgrammeSelection({ programme: v3Active, otherActiveProgramme: null, slots: monFri }).kind, "active");
+
+  // Only 4 slots (one Day missing entirely) must still be invalid.
+  assert.equal(classifyV3ProgrammeSelection({ programme: v3Active, otherActiveProgramme: null, slots: monFriSat.slice(0, 4) }).kind, "invalid", "4 slots is not a complete V3 schedule");
+
+  // Two slots sharing the same weekday (not 5 distinct weekdays) must be invalid.
+  const duplicateWeekday = [
+    { weekday: 1, name: "Day 1 — Chest + Triceps" },
+    { weekday: 2, name: "Day 2 — Back + Biceps" },
+    { weekday: 3, name: "Day 3 — Legs + Arm Finisher" },
+    { weekday: 5, name: "Day 4 — Shoulders + Arms" },
+    { weekday: 5, name: "Day 5 — Upper (Width + Chest)" }, // same weekday as Day 4
+  ];
+  assert.equal(classifyV3ProgrammeSelection({ programme: v3Active, otherActiveProgramme: null, slots: duplicateWeekday }).kind, "invalid", "two slots on the same weekday is not 5 distinct training days");
+
+  // A renamed/missing Day (5 slots, 5 distinct weekdays, but one name wrong) must be invalid.
+  const wrongName = monFriSat.map((slot, index) => (index === 3 ? { ...slot, name: "Day 4 — Something Else" } : slot));
+  assert.equal(classifyV3ProgrammeSelection({ programme: v3Active, otherActiveProgramme: null, slots: wrongName }).kind, "invalid", "a renamed Day is not a recognized V3 schedule");
+
+  // Days out of chronological order (e.g. Day 5 scheduled earlier in the
+  // week than Day 4) must be invalid - the numbering must still ascend.
+  const outOfOrder = [
+    { weekday: 1, name: "Day 1 — Chest + Triceps" },
+    { weekday: 2, name: "Day 2 — Back + Biceps" },
+    { weekday: 3, name: "Day 3 — Legs + Arm Finisher" },
+    { weekday: 5, name: "Day 5 — Upper (Width + Chest)" }, // Day 5 before Day 4
+    { weekday: 6, name: "Day 4 — Shoulders + Arms" },
+  ];
+  assert.equal(classifyV3ProgrammeSelection({ programme: v3Active, otherActiveProgramme: null, slots: outOfOrder }).kind, "invalid", "Days must still ascend in the same order as their numbering");
+});
+
 test("new-account V2 provisioning is marker-scoped, authenticated, and rollout-gated", async () => {
   const proposal = await readFile(new URL("../supabase/proposals/0015_v2_new_account_provisioning.sql", import.meta.url), "utf8");
   const route = await readFile(new URL("../src/app/api/training/v2-provision/route.ts", import.meta.url), "utf8");
@@ -931,6 +986,70 @@ test("rebuilt dashboard does not duplicate an edited session and retains exact-d
   assert.deepEqual(state.workouts.find((workout) => workout.dayOfWeek === 4)?.rescheduledNames, ["Lower A + Abs"]);
 });
 
+test("rebuilt dashboard never marks a day before the programme's start_date as missed, even though it falls earlier in the same displayed week", () => {
+  // The programme starts mid-week (Wednesday 2026-12-09), so the Monday/
+  // Tuesday cells of that same displayed week (weekStart = Monday
+  // 2026-12-07) fall before the programme existed at all — nothing could
+  // have been trained on them, so they must render "scheduled" (the same
+  // neutral status a future day gets), never "missed".
+  const slots = [
+    { id: "day1", weekday: 1, name: "Day 1" }, // Mon 12-07, before start_date
+    { id: "day2", weekday: 2, name: "Day 2" }, // Tue 12-08, before start_date
+    { id: "day3", weekday: 3, name: "Day 3" }, // Wed 12-09, exactly start_date
+    { id: "day4", weekday: 5, name: "Day 4" }, // Fri 12-11, after start_date, before "today" (Sat), no session -> genuinely missed
+  ];
+  const state = buildRebuiltWeeklyCompletionState({
+    slots,
+    weekStart: "2026-12-07",
+    currentWeekday: 6, // Saturday
+    sessions: [],
+    programmeStartDate: "2026-12-09",
+  });
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 1)?.status, "scheduled", "Monday is before start_date, so it must not read as missed");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 2)?.status, "scheduled", "Tuesday is before start_date, so it must not read as missed");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 3)?.status, "missed", "Wednesday IS start_date, so it already belongs to the programme and is genuinely missed with no session");
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 5)?.status, "missed", "a real missed day after start_date must still read as missed — the fix must not suppress genuine misses");
+});
+
+test("rebuilt dashboard without a programmeStartDate behaves exactly as before (backward compatible default)", () => {
+  const slots = [{ id: "day1", weekday: 1, name: "Day 1" }];
+  const state = buildRebuiltWeeklyCompletionState({
+    slots,
+    weekStart: "2026-12-07",
+    currentWeekday: 3,
+    sessions: [],
+  });
+  assert.equal(state.workouts.find((workout) => workout.dayOfWeek === 1)?.status, "missed", "omitting programmeStartDate must not change existing missed-day behaviour");
+});
+
+test("V3's Friday/Saturday schedule (Day 4 moved to Friday, Day 5 to Saturday) renders Saturday as Day 5 and Thursday as rest", () => {
+  const v3MovedSlots = [
+    { id: "day1", weekday: 1, name: "Day 1 — Chest + Triceps" },
+    { id: "day2", weekday: 2, name: "Day 2 — Back + Biceps" },
+    { id: "day3", weekday: 3, name: "Day 3 — Legs + Arm Finisher" },
+    { id: "day4", weekday: 5, name: "Day 4 — Shoulders + Arms" },
+    { id: "day5", weekday: 6, name: "Day 5 — Upper (Width + Chest)" },
+  ];
+  assert.deepEqual(
+    buildRebuiltTrainingWeek(v3MovedSlots).map(({ label, slot }) => [label, slot?.name || "Rest"]),
+    [
+      ["Monday", "Day 1 — Chest + Triceps"],
+      ["Tuesday", "Day 2 — Back + Biceps"],
+      ["Wednesday", "Day 3 — Legs + Arm Finisher"],
+      ["Thursday", "Rest"],
+      ["Friday", "Day 4 — Shoulders + Arms"],
+      ["Saturday", "Day 5 — Upper (Width + Chest)"],
+      ["Sunday", "Rest"],
+    ],
+  );
+  // And resolveScheduledTrainingSlot — what the Workout page actually calls
+  // for "today" — must resolve Saturday (6) to Day 5 and Thursday (4) to
+  // nothing (rest), with no Mon-Fri range restriction anywhere.
+  assert.equal(resolveScheduledTrainingSlot(v3MovedSlots, 6)?.name, "Day 5 — Upper (Width + Chest)");
+  assert.equal(resolveScheduledTrainingSlot(v3MovedSlots, 4), null);
+  assert.equal(resolveScheduledTrainingSlot(v3MovedSlots, 5)?.name, "Day 4 — Shoulders + Arms");
+});
+
 test("rebuilt dashboard volume counts primary mappings only", () => {
   assert.equal(rebuiltPrimaryExternalLoadVolume([
     { contribution: "primary", external_load_volume: 1200 },
@@ -1059,6 +1178,7 @@ test("rebuilt dashboard completion source contract uses the chronology-aware com
   assert.match(dashboard, /const rebuiltWeeklySessions = \(rebuiltWeeklySessionsResult\.data \|\| \[\]\) as RebuiltSession\[\];/);
   assert.match(dashboard, /rebuiltWeeklySessionsResult\.error \|\|\s*rebuiltActiveSessionResult\.error \|\|\s*rebuiltVolumeResult\.error/);
   assert.match(dashboard, /buildRebuiltWeeklyCompletionState\(\{/);
+  assert.match(dashboard, /programmeStartDate: rebuiltProgram\.program\.startDate/, "the week strip must tell the completion-state builder when the programme started, so earlier days in the same week never read as missed");
   assert.match(dashboard, /rebuiltCompletionState\.completedSessions/);
   assert.match(dashboard, /rebuiltPrimaryExternalLoadVolume/);
   assert.match(proposal, /select session\.id, session\.training_slot_id, session\.completed_at, coalesce\(session\.occurred_on, session\.scheduled_for\) as scheduled_for/);
@@ -1569,6 +1689,42 @@ test("integration: the real post-install state (V2 row still present but inactiv
   const day3 = slotPlans.find((plan) => plan.slot.name === "Day 3 — Legs + Arm Finisher");
   const day3Superset = day3.alternatives.data.filter((alternative) => alternative.supersetGroup === "day3-arm-finisher");
   assert.equal(day3Superset.length, 2, "Day 3's arm-finisher pair must decode with its shared superset_group intact");
+});
+
+test("integration: a V3 programme moved to Mon/Tue/Wed/Fri/Sat (via scripts/move-v3-days-fri-sat.sql's resulting state) is resolved as active through the real loader chain, and renders Saturday as Day 5 with Thursday as rest", async () => {
+  // This is the exact state that broke production: the move script leaves
+  // Day 4 at weekday 5 and Day 5 at weekday 6, with no slot at weekday 4
+  // at all. Going through loadV3RebuiltProgram (which calls
+  // classifyV3ProgrammeSelection internally) proves the real fix, not just
+  // the pure classify function in isolation.
+  const { loadV3RebuiltProgram, loadActiveRebuiltProgramme } = await mockedTrainingRebuildData();
+  const tables = {
+    training_programs: [
+      { id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: true, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null },
+    ],
+    training_program_slots: [
+      { id: "day1", program_id: "prog-v3", weekday: 1, name: "Day 1 — Chest + Triceps", training_intent: "x", order_index: 1 },
+      { id: "day2", program_id: "prog-v3", weekday: 2, name: "Day 2 — Back + Biceps", training_intent: "x", order_index: 2 },
+      { id: "day3", program_id: "prog-v3", weekday: 3, name: "Day 3 — Legs + Arm Finisher", training_intent: "x", order_index: 3 },
+      { id: "day4", program_id: "prog-v3", weekday: 5, name: "Day 4 — Shoulders + Arms", training_intent: "x", order_index: 4 },
+      { id: "day5", program_id: "prog-v3", weekday: 6, name: "Day 5 — Upper (Width + Chest)", training_intent: "x", order_index: 5 },
+    ],
+  };
+  const client = fakeProgrammeClient(tables);
+
+  const v3 = await loadV3RebuiltProgram(client);
+  assert.equal(v3.data.kind, "active", "the moved Fri/Sat schedule must load as active, not invalid");
+  assert.equal(v3.data.slots.length, 5);
+
+  // The same shared resolver every screen (Home, Plan, Workout) calls.
+  const active = await loadActiveRebuiltProgramme(client);
+  assert.equal(active.data.status, "active");
+  assert.equal(active.data.version, "v3");
+
+  const week = buildRebuiltTrainingWeek(active.data.slots);
+  assert.equal(week.find((day) => day.label === "Saturday")?.slot?.name, "Day 5 — Upper (Width + Chest)", "Saturday must render Day 5");
+  assert.equal(week.find((day) => day.label === "Thursday")?.slot, null, "Thursday must render as rest (no slot)");
+  assert.equal(week.find((day) => day.label === "Friday")?.slot?.name, "Day 4 — Shoulders + Arms", "Friday must render Day 4");
 });
 
 test("integration: the rollback case (V2 reactivated, V3 deactivated) — the shared resolver must resolve back to V2, proving scripts/rollback-v3-installer-vinesh12.sql's effect still renders correctly", async () => {

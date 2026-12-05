@@ -312,6 +312,7 @@ export default async function AppHomePage() {
         weekStart,
         currentWeekday: localDay,
         activeSlotId: rebuiltActiveSessionResult.data ? rebuiltTodaySlot?.id : null,
+        programmeStartDate: rebuiltProgram.program.startDate,
       })
     : { workouts: [], completedSessions: 0 };
   const rebuiltWeekWorkouts = rebuiltCompletionState.workouts as WeeklyWorkout[];

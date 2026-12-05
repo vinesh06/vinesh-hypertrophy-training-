@@ -26,12 +26,12 @@ not the constraint — the constraint is simpler and purely sequential below:
 5. **Deploy this code** (section 5) — can happen before step 4 too, per the
    tolerance note above, but doing it after keeps the mental model simple:
    nothing V3-shaped is live until 0017 exists.
-6. **Set `ENABLE_V3_TRAINING_ROLLOUT=true`** (section 6) — only after 0017 is
+6. **Run the V3 installer manually via SQL** (section 6) — only after 0017 is
    applied, since `install_vinesh_hypertrophy_v3_program()` does not exist
-   before then.
+   before then. There is no UI button for this; see section 6.
 
 **Finish or explicitly abandon any in-progress V2 session before calling
-`install_vinesh_hypertrophy_v3_program()`** (step 6.2, not the 0017 apply
+`install_vinesh_hypertrophy_v3_program()`** (step 6.1, not the 0017 apply
 itself — applying 0017's schema/functions never touches any session row).
 This is enforced by the installer itself, which raises an exception and
 changes nothing if an open session exists — see "Open-session guard" under
@@ -200,20 +200,40 @@ data-integrity or cross-account risk (RLS/ownership are unaffected) — it's
 an analytics-coherence one, and the guard above removes it entirely by
 refusing the switch until you've resolved it.
 
-1. Set `ENABLE_V3_TRAINING_ROLLOUT=true` alongside the existing
-   `ENABLE_REBUILT_TRAINING=true` / `ENABLE_REBUILT_TRAINING_ROLLOUT=true` —
-   V3 has its own independent flag (`isV3RolloutEnabled()` in
-   `src/lib/training-rebuild-rollout.ts`) so V2 can be rolled back without
-   touching V3, and vice versa.
-2. Call `install_vinesh_hypertrophy_v3_program()` for your account (this is
-   the step that actually deactivates V2 and activates V3 for that account —
-   confirm you are ready before calling it).
-3. Re-check `training_programs` — V2 should now show `is_active = false`
+**There is no UI button for this.** `install_vinesh_hypertrophy_v3_program()`
+has zero callers anywhere in `src/` (grepped and confirmed) — unlike V2,
+which has an "Install V2 five-day programme" button wired to
+`.rpc("install_vinesh_hypertrophy_v2_program")`
+(`src/components/workout/rebuilt-workout-live-local.tsx`). No equivalent was
+ever built for V3. This is a deliberate manual SQL step, run once per
+account:
+
+1. Call `install_vinesh_hypertrophy_v3_program()` for your account via the
+   Supabase SQL editor — this is the step that actually deactivates V2 and
+   activates V3 for that account. See `scripts/run-v3-installer-vinesh12.sql`
+   for the exact statement, wrapped in a single transaction that impersonates
+   the target account (`set local role authenticated` + transaction-local
+   `set_config` on the JWT claims, since the function reads `auth.uid()` and
+   running it as the SQL editor's own `postgres` role leaves that `null` and
+   raises `Authentication required` — tested on a disposable Postgres
+   container both ways). That script's own preview/verification queries
+   cover step 2 below; confirm you are ready before running it.
+2. Re-check `training_programs` — V2 should now show `is_active = false`
    (still present, not deleted) and the new V3 row `is_active = true` with 5
-   slots.
-4. Do a live browser pass through week 1 (calibration), then revisit this
+   slots and 47 `training_slot_exercises` rows, `start_date = 2026-12-07`.
+   See `scripts/rollback-v3-installer-vinesh12.sql` to reverse this (flips
+   `is_active` back both ways; nothing is dropped) if needed.
+3. Do a live browser pass through week 1 (calibration), then revisit this
    runbook before week 3 (first real progression week) and before week 7
    (first deload) to confirm the UI matches what was tested here.
+
+**Note on `ENABLE_V3_TRAINING_ROLLOUT`:** this flag (`isV3RolloutEnabled()` in
+`src/lib/training-rebuild-rollout.ts`) currently has no callers anywhere in
+application code outside its own unit test — it gates nothing today. The
+Workout page detects and loads V3 purely from the `training_programs` row's
+`is_active` state once the installer above has run, independent of this
+flag. Setting it has no visible effect until something is built to check it;
+treat it as dead/future-reserved, not a required rollout step.
 
 ## Rollback
 
@@ -229,3 +249,56 @@ update public.training_programs set is_active = true where name = 'Vinesh Hypert
 No data is lost in either direction. The new library rows, columns, and
 functions can be left in place (harmless if unused) or removed in a later,
 separate cleanup migration once you're confident they're not needed.
+
+## Weekly schedule
+
+`install_vinesh_hypertrophy_v3_program()` creates the 5 slots at weekdays
+1-5 (Mon-Fri):
+
+| Weekday | Slot |
+| --- | --- |
+| Mon (1) | Day 1 — Chest + Triceps |
+| Tue (2) | Day 2 — Back + Biceps |
+| Wed (3) | Day 3 — Legs + Arm Finisher |
+| Thu (4) | Day 4 — Shoulders + Arms |
+| Fri (5) | Day 5 — Upper (Width + Chest) |
+| Sat (6) / Sun (0) | Rest |
+
+For the Vinesh12 account, this was changed to a Mon-Wed, Fri-Sat split
+(Thursday and Sunday rest) via `scripts/move-v3-days-fri-sat.sql`:
+
+| Weekday | Slot |
+| --- | --- |
+| Mon (1) | Day 1 — Chest + Triceps |
+| Tue (2) | Day 2 — Back + Biceps |
+| Wed (3) | Day 3 — Legs + Arm Finisher |
+| Thu (4) | Rest |
+| Fri (5) | Day 4 — Shoulders + Arms |
+| Sat (6) | Day 5 — Upper (Width + Chest) |
+| Sun (0) | Rest |
+
+Only Day 4 and Day 5's `weekday` columns change (4→5, 5→6); Day 1-3 and the
+two rest days are unaffected, and no exercise, prescription, or history
+data is touched. The script is scoped to one account's V3 programme, is
+guarded (aborts if an open session exists, or if the slots aren't exactly
+in the pre-move state), and moves Day 5 before Day 4 to avoid a transient
+collision on `unique (program_id, weekday)`. Tested on a disposable
+Postgres container (forward move, re-run guard, rollback, and the
+open-session guard all confirmed) before ever running against production.
+To reverse it, run `scripts/rollback-move-v3-days-fri-sat.sql` (same
+guards, mirrored order: Day 4 before Day 5).
+
+This is purely a `training_program_slots.weekday` change — confirmed safe
+against the rest of the codebase:
+- `training-programme-cycle.mjs`'s 12-week phase/deload resolution is
+  entirely date-based (`start_date` + elapsed days); it has no weekday
+  awareness, so moving slots cannot affect week numbering, calibration, or
+  deload weeks.
+- `resolveScheduledTrainingSlot` (used by the Workout page and the Home
+  week strip) is a plain `slots.find(slot => slot.weekday === weekday)`
+  with no Mon-Fri or "no Saturday" restriction anywhere.
+- The "Record a completed past workout" form lists slots generically, with
+  no day-of-week filtering at all.
+- The Home week strip's "missed" calculation now also takes the
+  programme's `start_date` into account (see below), so a day earlier in
+  the displayed week than `start_date` is never shown as missed.
