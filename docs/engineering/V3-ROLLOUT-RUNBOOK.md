@@ -33,8 +33,9 @@ not the constraint — the constraint is simpler and purely sequential below:
 **Finish or explicitly abandon any in-progress V2 session before calling
 `install_vinesh_hypertrophy_v3_program()`** (step 6.2, not the 0017 apply
 itself — applying 0017's schema/functions never touches any session row).
-See "Open-session behavior" under section 6 for exactly what does and
-doesn't happen if you skip this.
+This is enforced by the installer itself, which raises an exception and
+changes nothing if an open session exists — see "Open-session guard" under
+section 6 for exactly what it checks and why.
 
 ## 1. Manual smoke test — migration 0016 (skip exercise), first
 
@@ -168,39 +169,36 @@ commit before proceeding.
 
 ## 6. V3 cutover, once 0017 is applied and verified and the code is deployed
 
-### Open-session behavior — read before step 2
+### Open-session guard — read before step 2
 
-**Finish or explicitly abandon any in-progress (unfinished) V2 session
-before calling the installer.** What actually happens if you don't:
+**The installer itself now refuses to run if you have an in-progress
+(unfinished) session on the currently active programme.** Before changing
+anything — before deactivating V2 or inserting any V3 row —
+`install_vinesh_hypertrophy_v3_program()` checks for any
+`training_sessions` row owned by you with `completed_at is null` whose
+programme is still `is_active`, and raises `Finish or abandon your
+in-progress workout before installing V3` if one exists. Nothing is
+deactivated, inserted, or otherwise modified when this fires — confirmed on
+a disposable Postgres container (V2 stays active, no V3 row is created).
 
-- The installer only flips `training_programs.is_active`; it never reads or
-  writes `training_sessions`. An open V2 session is untouched — it is not
-  deleted, closed, or reassigned.
-- `start_or_resume_training_session` (0014) explicitly checks
-  `program.is_active`, so once V2 is deactivated you can no longer *start or
-  resume* a session against a V2 slot through that RPC.
-- However, `save_training_set_log`, `set_training_session_exercise_skipped`,
-  `confirm_training_session_substitution`, and `complete_training_session`
-  check only session ownership and `completed_at is null` — **none of them
-  check whether the session's programme is still active.** An already-open
-  V2 session therefore remains fully loggable and completable after V2 is
-  deactivated, for as long as it stays open, via any path that still has its
-  session id (the live page itself won't surface it once V3's slots are
-  what `resolveScheduledTrainingSlot` resolves to, but a stale browser
-  tab/bookmark to `/app/history/[sessionId]` or similar would still work).
-- This is not a data-integrity or cross-account risk — RLS and ownership
-  checks are unaffected by programme `is_active`. The real risk is
-  analytics coherence: `training_completed_sessions`/`training_muscle_volume`
-  scope by `user_id` and date only, not by programme, so if that orphaned
-  V2 session gets completed *after* switching to V3, its volume lands in
-  the same weekly rollups as V3 data from a programme you're no longer on.
+This is enforced, not just documented: finish or explicitly abandon any
+open session through the ordinary workout UI first, then call the
+installer again. The installer never closes or modifies a session itself —
+only you, through the workout UI, do that.
 
-**I have not changed this behavior.** Options, if you want it handled
-differently, in increasing order of how invasive they are: (a) leave it —
-just follow the pre-check above manually each time; (b) have the installer
-raise an exception if an open session exists for the currently-active
-programme, forcing resolution first; (c) have the installer close/abandon
-it automatically. Tell me which (if any) you want before I implement one.
+Why this matters: the installer only ever flips `training_programs.is_active`;
+it never touches `training_sessions`. `start_or_resume_training_session`
+(0014) checks `program.is_active`, so once a programme is deactivated you
+can no longer *start or resume* against its slots — but
+`save_training_set_log`, `set_training_session_exercise_skipped`,
+`confirm_training_session_substitution`, and `complete_training_session` do
+not check programme `is_active`, so an already-open session left behind
+would otherwise remain fully writable, and completing it later would mix
+its volume into `training_completed_sessions`/`training_muscle_volume`
+alongside V3 data from a programme you're no longer on. This is not a
+data-integrity or cross-account risk (RLS/ownership are unaffected) — it's
+an analytics-coherence one, and the guard above removes it entirely by
+refusing the switch until you've resolved it.
 
 1. Set `ENABLE_V3_TRAINING_ROLLOUT=true` alongside the existing
    `ENABLE_REBUILT_TRAINING=true` / `ENABLE_REBUILT_TRAINING_ROLLOUT=true` —

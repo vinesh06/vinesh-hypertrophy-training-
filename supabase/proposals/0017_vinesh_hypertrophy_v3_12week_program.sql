@@ -167,6 +167,28 @@ begin
     raise exception 'An inactive V3 programme already exists; reactivate it only through the approved migration flow rather than creating another copy';
   end if;
 
+  -- Refuse to proceed - before changing anything - if the currently active
+  -- programme has an unfinished session. Deactivating that programme would
+  -- leave the session open and orphaned (see the runbook's "Open-session
+  -- behavior" note): save/skip/complete/substitute never check whether a
+  -- session's programme is still active, so it would stay fully writable,
+  -- and completing it later would mix its volume into V3's own analytics.
+  -- This never closes or modifies the session itself - only the athlete
+  -- finishing or explicitly abandoning it does that, through the ordinary
+  -- workout UI.
+  if exists (
+    select 1
+    from public.training_sessions session
+    join public.training_program_slots slot on slot.id = session.training_slot_id
+    join public.training_programs active_program on active_program.id = slot.program_id
+    where session.user_id = v_user_id
+      and session.completed_at is null
+      and active_program.user_id = v_user_id
+      and active_program.is_active
+  ) then
+    raise exception 'Finish or abandon your in-progress workout before installing V3';
+  end if;
+
   -- Deactivate any other active rebuilt programme (V2 included) without
   -- deleting it or its history, exactly as V2's own installer does for a
   -- prior Foundation programme.
