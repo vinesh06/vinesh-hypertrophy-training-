@@ -25,9 +25,9 @@ export default async function MusclesPage() {
   const rebuiltLoadError = rebuiltError ? describeMuscleAnalyticsError(rebuiltError) : null;
   const rebuiltWeekStarts = rebuiltMuscleWeekStarts(initialWeek, (rebuiltSessionsResult.data || []) as RebuiltCompletedSession[]);
   const rebuiltRows = rebuiltMuscleWeekRows(initialWeek, (rebuiltInitialVolumeResult.data || []) as RebuiltVolume[]) as RebuiltMuscleWeekRow[];
-  return <div className="mx-auto max-w-6xl space-y-7"><PageHeader eyebrow="V2 MUSCLE PROGRESS" title="Muscle Progress" description="Track muscle-group progress from eligible V2 working sets, with direct and secondary credit shown separately." />
+  return <div className="mx-auto max-w-6xl space-y-7"><PageHeader eyebrow="MUSCLE PROGRESS" title="Muscle Progress" description="Track muscle-group progress from eligible working sets, with direct and secondary credit shown separately." />
     {rebuiltEnabled
       ? <RebuiltMuscleProgress rows={rebuiltRows} initialWeek={initialWeek} availableWeeks={rebuiltWeekStarts} loadError={rebuiltLoadError} />
-      : <Card><p className="text-sm text-amber-100">V2 muscle analytics are temporarily unavailable while the rebuilt-training rollout is disabled.</p></Card>}
+      : <Card><p className="text-sm text-amber-100">Muscle analytics are temporarily unavailable while the rebuilt-training rollout is disabled.</p></Card>}
   </div>;
 }

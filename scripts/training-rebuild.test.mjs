@@ -25,7 +25,7 @@ import {
   recentHistoryOptions,
   selectPreviousComparablePerformance,
 } from "../src/lib/training-rebuild-logic.mjs";
-import { hasExplicitRebuiltTrainingRollout, hasExplicitV3Rollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
+import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
 import { describeMuscleAnalyticsError, rebuiltMuscleWeekRows, rebuiltMuscleWeekStarts, rebuiltMuscleWeekWindow } from "../src/lib/rebuilt-muscle-progress-logic.mjs";
 import { historicalSubmissionFingerprint, historicalWorkoutPayload, validateHistoricalOccurrenceDate, validateHistoricalWorkoutSubmission } from "../src/lib/historical-workout-logic.mjs";
 import {
@@ -1077,13 +1077,6 @@ test("legacy routes remain selected unless both rollout approvals are true", () 
   assert.equal(hasExplicitRebuiltTrainingRollout("true", "false"), false);
   assert.equal(hasExplicitRebuiltTrainingRollout("false", "true"), false);
   assert.equal(hasExplicitRebuiltTrainingRollout("true", "true"), true);
-});
-
-test("V3 has its own rollout approval, independent of the V2 rollout flag", () => {
-  assert.equal(hasExplicitV3Rollout("true", undefined), false);
-  assert.equal(hasExplicitV3Rollout("true", "false"), false);
-  assert.equal(hasExplicitV3Rollout("false", "true"), false, "V3 still requires the base rebuilt flag");
-  assert.equal(hasExplicitV3Rollout("true", "true"), true);
 });
 
 test("historical workout dates use an explicit Malaysia calendar boundary", () => {

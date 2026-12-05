@@ -47,7 +47,6 @@ The canonical hosted V2 forward migration is `0014_vinesh_hypertrophy_v2_forward
 
 `supabase/proposals/0017_vinesh_hypertrophy_v3_12week_program.sql` is a **proposal only** for a new, separately-named five-day body-part split (Chest+Triceps / Back+Biceps / Legs+Arm Finisher / Shoulders+Arms / Upper Width+Chest, Monday–Friday) aimed at men's physique hypertrophy with an explicit 12-week calibration/progression/deload cycle. It has not been applied to the hosted project. See [docs/engineering/V3-ROLLOUT-RUNBOOK.md](docs/engineering/V3-ROLLOUT-RUNBOOK.md) for the required backup steps, post-migration verification checklist, and cutover order before it ever is.
 
-- V3 has its own rollout flag, `ENABLE_V3_TRAINING_ROLLOUT`, independent of `ENABLE_REBUILT_TRAINING_ROLLOUT` — a V2 rollback and a V3 rollout are never coupled to the same switch.
 - The progression engine (`src/lib/training-coach.mjs`) now implements the full eight-rule double-progression contract this program needs: exact RIR-range matching (already V2's canonical behaviour, unlike the legacy ±1-RIR-tolerance engine), load increases on a too-easy top set, a rebuild/10%-reduction path for reps below the bottom of the range, a three-session "stalled" flag distinct from the existing sharper decline signal, 2+ week recalibration, and a bodyweight exercise now suggests adding external load or a weighted variant instead of dead-ending on "maintain".
 - The 12-week calibration/progression/deload cycle (`src/lib/training-programme-cycle.mjs`) is computed purely from the programme's `start_date` in Malaysia local time (`Asia/Kuala_Lumpur`), never UTC, with an explicit "restart from week N" override (`set_training_programme_cycle_restart`) for when the calendar and the actual training cycle drift apart. A deload week is excluded from progression history, so the week after a deload compares against the last normal training week.
 - A new, display-only `superset_group` column on `training_slot_exercises`/`training_session_exercises` groups exercises like a curl + pushdown superset without changing ownership, RLS, or any write path.
@@ -97,7 +96,6 @@ GROQ_API_KEY=
 GROQ_MODEL=openai/gpt-oss-20b
 ENABLE_REBUILT_TRAINING=false
 ENABLE_REBUILT_TRAINING_ROLLOUT=false
-ENABLE_V3_TRAINING_ROLLOUT=false
 ```
 
 `GROQ_API_KEY` is optional and server-only. Never commit `.env.local`, a service-role key, access token, or any secret. Public Supabase URL and publishable-key variables are intentionally browser-visible; authorization remains enforced by Supabase RLS.
