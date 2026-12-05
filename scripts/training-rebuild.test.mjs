@@ -1589,6 +1589,69 @@ test("integration: the rollback case (V2 reactivated, V3 deactivated) — the sh
   assert.equal(active.data.slots.length, 5);
 });
 
+test("regression: loadV2RebuiltProgram/loadV3RebuiltProgram never return a bare { kind: \"active\" } without program+slots — the shape that failed Vercel's TypeScript check (TS2322) when the inactive-row branch was first added", async () => {
+  // The inactive-row branches in loadV2RebuiltProgram/loadV3RebuiltProgram
+  // call classifyV2/V3ProgrammeSelection with an inactive candidate and
+  // forward its result directly. If that call's declared return type ever
+  // again includes a dataless { kind: "active" } (e.g. a future refactor
+  // loosens the overloads added to fix this), `next build`'s type check
+  // would fail the same way it did here — but this test catches the
+  // runtime shape directly, so a regression is caught by `npm test` too,
+  // not only by a production build.
+  function assertActiveResultIsComplete(result, label) {
+    assert.equal(result.error, null, `${label}: must not error`);
+    if (result.data.kind === "active") {
+      assert.ok(result.data.program && typeof result.data.program === "object", `${label}: an "active" result must carry program`);
+      for (const field of ["id", "name", "startDate", "programmeGuidance", "cycleRestart"]) {
+        assert.ok(field in result.data.program, `${label}: program is missing "${field}"`);
+      }
+      assert.ok(Array.isArray(result.data.slots), `${label}: an "active" result must carry its slots array`);
+    } else {
+      assert.ok(["not_installed", "other_active", "inactive", "invalid"].includes(result.data.kind), `${label}: unexpected kind "${result.data.kind}"`);
+    }
+  }
+
+  const { loadV2RebuiltProgram, loadV3RebuiltProgram } = await mockedTrainingRebuildData();
+
+  // The exact real-world state that broke the build: a V2 row survives
+  // deactivation while V3 is active.
+  const v2InactiveV3Active = {
+    training_programs: [
+      { id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: false, start_date: "2026-10-19", programme_guidance: [] },
+      { id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: true, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null },
+    ],
+  };
+  const v2Result = await loadV2RebuiltProgram(fakeProgrammeClient(v2InactiveV3Active));
+  assert.equal(v2Result.data.kind, "other_active");
+  assertActiveResultIsComplete(v2Result, "V2 loader, inactive-row branch");
+
+  // Symmetric rollback state: V3 row survives deactivation while V2 is active.
+  const v3InactiveV2Active = {
+    training_programs: [
+      { id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: true, start_date: "2026-10-19", programme_guidance: [] },
+      { id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: false, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null },
+    ],
+  };
+  const v3Result = await loadV3RebuiltProgram(fakeProgrammeClient(v3InactiveV2Active));
+  assert.equal(v3Result.data.kind, "other_active");
+  assertActiveResultIsComplete(v3Result, "V3 loader, inactive-row branch");
+
+  // And the genuinely-active cases must still carry full program + slots.
+  const v2ActiveResult = await loadV2RebuiltProgram(fakeProgrammeClient({
+    training_programs: [{ id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: true, start_date: "2026-10-19", programme_guidance: [] }],
+    training_program_slots: v2SlotRows(),
+  }));
+  assert.equal(v2ActiveResult.data.kind, "active");
+  assertActiveResultIsComplete(v2ActiveResult, "V2 loader, active row");
+
+  const v3ActiveResult = await loadV3RebuiltProgram(fakeProgrammeClient({
+    training_programs: [{ id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: true, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null }],
+    training_program_slots: v3SlotRows(),
+  }));
+  assert.equal(v3ActiveResult.data.kind, "active");
+  assertActiveResultIsComplete(v3ActiveResult, "V3 loader, active row");
+});
+
 test("deployment safety: a missing superset_group column (0017 not yet applied) falls back gracefully instead of failing the whole query", async () => {
   const { loadSlotAlternatives } = await mockedTrainingRebuildData();
   let selectedColumns = [];
