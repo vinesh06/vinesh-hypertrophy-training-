@@ -214,6 +214,15 @@ function isDateInMondayWeek(dateKey, weekStart) {
  * installing a programme or changing its schedule: the displayed week can
  * span dates earlier than start_date, and none of those are a missed
  * workout.
+ *
+ * @param {{
+ *   slots: { id: string, weekday: number, name: string }[],
+ *   sessions: ({ session_id?: string, training_slot_id?: string, scheduled_for?: string, completed_at?: string | null } | null | undefined)[] | null | undefined,
+ *   weekStart: string,
+ *   currentWeekday: number,
+ *   activeSlotId?: string | null,
+ *   programmeStartDate?: string | null,
+ * }} input
  */
 export function buildRebuiltWeeklyCompletionState({ slots, sessions, weekStart, currentWeekday, activeSlotId = null, programmeStartDate = null }) {
   const slotsById = new Map(slots.map((slot) => [slot.id, slot]));
@@ -258,7 +267,12 @@ export function buildRebuiltWeeklyCompletionState({ slots, sessions, weekStart, 
       if (exactSlotIds.has(slot.id)) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "completed", rescheduledNames };
       if (rescheduledNames?.length) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "rescheduled", rescheduledNames };
       if (slot.id === activeSlotId) return { id: slot.id, dayOfWeek: weekday, name: slot.name, status: "in-progress" };
-      const beforeProgrammeStart = Boolean(programmeStartDate) && dateForWeekday(weekStart, weekday) < programmeStartDate;
+      // `programmeStartDate && ...` (not `Boolean(programmeStartDate) && ...`)
+      // so the comparison below only ever runs once TS has narrowed
+      // programmeStartDate to string, via plain identifier truthiness
+      // narrowing rather than a newer, version-dependent Boolean() guard —
+      // `<` is not valid between string and string | null.
+      const beforeProgrammeStart = Boolean(programmeStartDate && dateForWeekday(weekStart, weekday) < programmeStartDate);
       return {
         id: slot.id,
         dayOfWeek: weekday,
