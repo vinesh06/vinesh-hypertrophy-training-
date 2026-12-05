@@ -1,9 +1,41 @@
 # V3 — 12-Week Physique Lean Bulk: rollout runbook
 
-Covers `supabase/proposals/0017_vinesh_hypertrophy_v3_12week_program.sql`. This
-is a **proposal only** — nothing in it has been applied to the hosted project.
-Follow this runbook in order before it ever is, and never skip the backup
-step, unlike the accepted gap on migration 0016.
+Covers `supabase/proposals/0017_vinesh_hypertrophy_v3_12week_program.sql`.
+See "Current state" immediately below for where this actually stands today;
+the rest of this runbook is the step-by-step procedure (apply, install,
+rollback) and still applies as-is to any account that hasn't gone through it
+yet — follow it in order, and never skip the backup step, unlike the
+accepted gap on migration 0016.
+
+## Current state
+
+- `0017` is **applied** to the hosted project (`hlneoasqfglaqgdvecyw`).
+- V3 is the **active** programme for the owner account (Vinesh12 /
+  stephenvinesh121@gmail.com); V2 survives deactivated, not deleted.
+- That account's schedule is **Mon/Tue/Wed/Fri/Sat** (Thu and Sun rest), not
+  the installer's Mon-Fri default — Day 4 (Shoulders + Arms) is on Friday
+  and Day 5 (Upper — Width + Chest) is on Saturday. Days 1-3 are unchanged.
+  Applied via `scripts/move-v3-days-fri-sat.sql`.
+- **`0017`'s installer still hardcodes Mon-Fri** (`install_vinesh_hypertrophy_v3_program()`
+  inserts Day 4 at weekday 4 / Day 5 at weekday 5) — this was intentionally
+  **not** edited (0017 is a one-time-applied migration; changing it now
+  would not affect the already-applied copy on the hosted project, and
+  editing an applied migration file is its own separate risk). A **fresh**
+  V3 install for any other account gets the Mon-Fri default and needs
+  `scripts/move-v3-days-fri-sat.sql` run afterward to match the Mon/Tue/Wed/Fri/Sat
+  schedule, the same way the owner account got it.
+- To roll back to the Mon/Tue/Wed/Thu/Fri default first, use
+  `scripts/rollback-move-v3-days-fri-sat.sql`, then to roll back to V2
+  entirely, use `scripts/rollback-v3-installer-vinesh12.sql` (flips
+  `is_active` both ways; nothing is dropped either way). Order matters: undo
+  the schedule move before (or regardless of) undoing the V2/V3 switch —
+  they're independent of each other, but rolling back V2/V3 first just
+  leaves the Fri/Sat schedule sitting unused on the now-inactive V3 row,
+  which is harmless but confusing to find later.
+- `ENABLE_V3_TRAINING_ROLLOUT` has been **removed** — it never gated
+  anything (`isV3RolloutEnabled()` had zero callers). V3 is detected purely
+  from `training_programs.is_active`, via the shared `loadActiveRebuiltProgramme`
+  resolver every rebuilt screen calls.
 
 ## Deployment order (read this first)
 
@@ -226,14 +258,6 @@ account:
 3. Do a live browser pass through week 1 (calibration), then revisit this
    runbook before week 3 (first real progression week) and before week 7
    (first deload) to confirm the UI matches what was tested here.
-
-**Note on `ENABLE_V3_TRAINING_ROLLOUT`:** this flag (`isV3RolloutEnabled()` in
-`src/lib/training-rebuild-rollout.ts`) currently has no callers anywhere in
-application code outside its own unit test — it gates nothing today. The
-Workout page detects and loads V3 purely from the `training_programs` row's
-`is_active` state once the installer above has run, independent of this
-flag. Setting it has no visible effect until something is built to check it;
-treat it as dead/future-reserved, not a required rollout step.
 
 ## Rollback
 
