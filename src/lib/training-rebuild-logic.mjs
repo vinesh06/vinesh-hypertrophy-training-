@@ -333,7 +333,17 @@ export function classifyV2ProgrammeSelection({ programme, otherActiveProgramme, 
       ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
       : { kind: "not_installed" };
   }
-  if (!programme.isActive) return { kind: "inactive", programmeName: programme.name };
+  if (!programme.isActive) {
+    // A V2 row survives deactivation (e.g. switching to V3) rather than
+    // being deleted, so this branch is reached just as often as the
+    // "no row at all" branch above when some other programme has taken
+    // over — it must make the same otherActiveProgramme check, or an
+    // account that switched programmes falls into "V2 inactive" instead
+    // of "some other programme is active".
+    return otherActiveProgramme
+      ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
+      : { kind: "inactive", programmeName: programme.name };
+  }
   const expected = new Set(v2Slots.map((slot) => `${slot.weekday}:${slot.name}`));
   const actual = new Set((slots || []).map((slot) => `${slot.weekday}:${slot.name}`));
   if (actual.size !== expected.size || [...expected].some((slot) => !actual.has(slot))) {
@@ -379,7 +389,14 @@ export function classifyV3ProgrammeSelection({ programme, otherActiveProgramme, 
       ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
       : { kind: "not_installed" };
   }
-  if (!programme.isActive) return { kind: "inactive", programmeName: programme.name };
+  if (!programme.isActive) {
+    // Symmetric with classifyV2ProgrammeSelection: a V3 row also survives
+    // deactivation (e.g. rolling back to V2), so the rollback case must
+    // report "V2 is active" here, not "V3 inactive".
+    return otherActiveProgramme
+      ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
+      : { kind: "inactive", programmeName: programme.name };
+  }
   const expected = new Set(v3Slots.map((slot) => `${slot.weekday}:${slot.name}`));
   const actual = new Set((slots || []).map((slot) => `${slot.weekday}:${slot.name}`));
   if (actual.size !== expected.size || [...expected].some((slot) => !actual.has(slot))) {

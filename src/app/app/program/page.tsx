@@ -8,9 +8,8 @@ import {
 } from "@/components/program/rebuilt-program-plan";
 import { createClient } from "@/lib/supabase/server";
 import {
-  loadV2RebuiltProgram,
+  loadActiveRebuiltProgramme,
   loadSlotAlternatives,
-  v2ProgrammeSelectionMessage,
 } from "@/lib/training-rebuild-data";
 import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
 
@@ -24,13 +23,15 @@ function restText(seconds: number) { const minutes = Math.floor(seconds / 60); c
 export default async function ProgramPage() {
   const supabase = await createClient();
   if (isRebuiltTrainingRolloutEnabled()) {
-    const rebuiltProgram = await loadV2RebuiltProgram(supabase);
-    if (rebuiltProgram.error) {
+    const active = await loadActiveRebuiltProgramme(supabase);
+    if (active.error) {
       return <div className="mx-auto max-w-5xl space-y-7"><PageHeader eyebrow="FULL PROGRAM" title="Your rebuilt training plan" description="We couldn’t load the active programme." /><EmptyState title="Programme unavailable" description="Please try again shortly. Your existing training data has not been changed." /></div>;
     }
-    if (rebuiltProgram.data.kind === "not_installed") return <RebuiltProgramEmptyState />;
-    if (rebuiltProgram.data.kind !== "active") return <div className="mx-auto max-w-5xl space-y-7"><PageHeader eyebrow="FULL PROGRAM" title="V2 training plan" description="V2 is not available for this account." /><EmptyState title="V2 programme unavailable" description={v2ProgrammeSelectionMessage(rebuiltProgram.data)} /></div>;
-    const slotPlans = await Promise.all(rebuiltProgram.data.slots.map(async (slot) => ({
+    if (active.data.status !== "active") {
+      if (active.data.neverInstalled) return <RebuiltProgramEmptyState />;
+      return <div className="mx-auto max-w-5xl space-y-7"><PageHeader eyebrow="FULL PROGRAM" title="Rebuilt training plan" description="No active rebuilt programme is available for this account." /><EmptyState title="Programme unavailable" description={active.data.message} /></div>;
+    }
+    const slotPlans = await Promise.all(active.data.slots.map(async (slot) => ({
       slot,
       alternatives: await loadSlotAlternatives(supabase, slot.id),
     })));
@@ -38,7 +39,7 @@ export default async function ProgramPage() {
     if (failedPlan) {
       return <div className="mx-auto max-w-5xl space-y-7"><PageHeader eyebrow="FULL PROGRAM" title="Your rebuilt training plan" description="We couldn’t load the exercise prescriptions." /><EmptyState title="Programme unavailable" description="Please try again shortly. Your existing training data has not been changed." /></div>;
     }
-    return <RebuiltProgramPlan program={rebuiltProgram.data.program} slotPlans={slotPlans.map((plan) => ({ slot: plan.slot, alternatives: plan.alternatives.data! }))} />;
+    return <RebuiltProgramPlan program={active.data.program} slotPlans={slotPlans.map((plan) => ({ slot: plan.slot, alternatives: plan.alternatives.data! }))} />;
   }
   const { data } = await supabase.from("programs").select("name, duration_weeks, workout_days(id, day_of_week, name, workout_exercises(id, order_index, target_sets, rep_min, rep_max, rir_target, rest_seconds, intensity_technique, intensity_note, superset_group, progression_increment, default_working_weight, is_active, exercises(name, category)))").order("created_at", { ascending: false }).limit(1).maybeSingle();
   const program = data as Program | null;

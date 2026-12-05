@@ -7,7 +7,7 @@ import { Card } from "@/components/ui/card";
 import { EmptyState, LoadingState } from "@/components/ui/states";
 import { createClient } from "@/lib/supabase/client";
 import { recentHistoryOptions, resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
-import { completeRebuiltSession, confirmRebuiltSessionSubstitution, loadRebuiltSession, loadRecentPerformancesForTrainingSlot, loadV2RebuiltProgram, loadV3RebuiltProgram, saveRebuiltSet, setRebuiltSessionExerciseSkipped, startOrResumeRebuiltSession, v2ProgrammeSelectionMessage, v3ProgrammeSelectionMessage } from "@/lib/training-rebuild-data";
+import { completeRebuiltSession, confirmRebuiltSessionSubstitution, loadActiveRebuiltProgramme, loadRebuiltSession, loadRecentPerformancesForTrainingSlot, saveRebuiltSet, setRebuiltSessionExerciseSkipped, startOrResumeRebuiltSession } from "@/lib/training-rebuild-data";
 import type { ProgrammeCycleRestart, RebuiltPreviousPerformanceState, RebuiltTrainingSession, RebuiltTrainingSlot, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog } from "@/lib/training-rebuild-types";
 import { RebuiltWorkoutEngine } from "./rebuilt-workout-engine";
 
@@ -36,44 +36,25 @@ export function RebuiltWorkoutExperience({
   const loadProgram = useCallback(async () => {
     setError(null);
     const client = createClient();
-    // V2 is the long-established canonical check, so it is tried first with
-    // no behaviour change for any V2 account. Only when V2 itself reports
-    // "some other rebuilt programme is active" do we ask the equally
-    // explicit, equally schedule-validated V3 selector whether that other
-    // programme is V3 — this never introduces a generic, under-validated
-    // "whichever programme is active" lookup; every programme this page
-    // ever treats as current still passes its own full identity+schedule
-    // check in loadV2RebuiltProgram or loadV3RebuiltProgram.
-    const v2 = await loadV2RebuiltProgram(client);
-    if (v2.error) { setError(v2.error.message); return; }
+    const active = await loadActiveRebuiltProgramme(client);
+    if (active.error) { setError(active.error.message); return; }
 
-    if (v2.data.kind === "active") {
-      setProgrammeContext({ kind: "v2", startDate: v2.data.program.startDate, cycleRestart: null });
+    if (active.data.status === "active") {
+      setProgrammeContext({ kind: active.data.version, startDate: active.data.program.startDate, cycleRestart: active.data.program.cycleRestart });
       setNeedsInitialization(false);
-      setSelectedSlot(resolveScheduledTrainingSlot(v2.data.slots, scheduledWeekday));
+      setSelectedSlot(resolveScheduledTrainingSlot(active.data.slots, scheduledWeekday));
       return;
     }
 
-    if (v2.data.kind === "other_active") {
-      const v3 = await loadV3RebuiltProgram(client);
-      if (v3.error) { setError(v3.error.message); return; }
-      if (v3.data.kind === "active") {
-        setProgrammeContext({ kind: "v3", startDate: v3.data.program.startDate, cycleRestart: v3.data.program.cycleRestart });
-        setNeedsInitialization(false);
-        setSelectedSlot(resolveScheduledTrainingSlot(v3.data.slots, scheduledWeekday));
-        return;
-      }
-      setNeedsInitialization(false);
-      setSelectedSlot(null);
-      setProgrammeContext(null);
-      setError(v3.data.kind === "not_installed" ? v2ProgrammeSelectionMessage(v2.data) : v3ProgrammeSelectionMessage(v3.data));
-      return;
-    }
-
-    setNeedsInitialization(v2.data.kind === "not_installed");
+    // Nothing is active. The "Install V2 five-day programme" button is only
+    // offered when nothing has ever been installed at all (the historical
+    // behaviour); any other reason (inactive, invalid schedule, some other
+    // installed-but-inactive programme, etc.) is shown as an explicit error
+    // instead, never silently reinstalling or activating anything.
+    setNeedsInitialization(active.data.neverInstalled);
     setSelectedSlot(null);
     setProgrammeContext(null);
-    if (v2.data.kind !== "not_installed") setError(v2ProgrammeSelectionMessage(v2.data));
+    if (!active.data.neverInstalled) setError(active.data.message);
   }, [scheduledWeekday]);
 
   useEffect(() => {

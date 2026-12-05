@@ -23,7 +23,7 @@ import {
 } from "@/lib/training-calendar";
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
-import { loadV2RebuiltProgram, v2ProgrammeSelectionMessage } from "@/lib/training-rebuild-data";
+import { loadActiveRebuiltProgramme } from "@/lib/training-rebuild-data";
 import { buildRebuiltWeeklyCompletionState, rebuiltPrimaryExternalLoadVolume, resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
 type WorkoutDay = {
   id: string;
@@ -70,10 +70,10 @@ function calendarPosition(dayOfWeek: number) {
 export default async function AppHomePage() {
   const supabase = await createClient();
   const rebuiltEnabled = isRebuiltTrainingRolloutEnabled();
-  const rebuiltProgramResult = rebuiltEnabled
-    ? await loadV2RebuiltProgram(supabase)
+  const activeRebuiltResult = rebuiltEnabled
+    ? await loadActiveRebuiltProgramme(supabase)
     : null;
-  const rebuiltProgram = rebuiltProgramResult?.data?.kind === "active" ? rebuiltProgramResult.data : null;
+  const rebuiltProgram = activeRebuiltResult?.data?.status === "active" ? activeRebuiltResult.data : null;
   const { data: programData } = await supabase
     .from("programs")
     .select(
@@ -363,10 +363,10 @@ export default async function AppHomePage() {
         !rebuiltProgram ? (
           <Card>
             <EmptyState
-              title={rebuiltProgramResult?.error ? "V2 programme unavailable" : rebuiltProgramResult?.data?.kind === "not_installed" ? "No V2 programme yet" : "V2 programme unavailable"}
-              description={rebuiltProgramResult?.error ? "Please try again shortly. Your existing training data has not been changed." : rebuiltProgramResult?.data && rebuiltProgramResult.data.kind !== "active" ? v2ProgrammeSelectionMessage(rebuiltProgramResult.data) : "Open Workout to install V2, then return here for your weekly overview."}
+              title={activeRebuiltResult?.error ? "Rebuilt programme unavailable" : activeRebuiltResult?.data?.status === "unavailable" && activeRebuiltResult.data.neverInstalled ? "No programme installed yet" : "Rebuilt programme unavailable"}
+              description={activeRebuiltResult?.error ? "Please try again shortly. Your existing training data has not been changed." : activeRebuiltResult?.data?.status === "unavailable" ? activeRebuiltResult.data.message : "Open Workout to install your programme, then return here for your weekly overview."}
             />
-            {!rebuiltProgramResult?.error && rebuiltProgramResult?.data?.kind === "not_installed" ? <div className="mt-4 flex justify-center"><Link href="/app/workout" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-lime-300 px-4 text-sm font-semibold text-zinc-950 transition-colors hover:bg-lime-200">Open Workout</Link></div> : null}
+            {activeRebuiltResult?.data?.status === "unavailable" && activeRebuiltResult.data.neverInstalled ? <div className="mt-4 flex justify-center"><Link href="/app/workout" className="inline-flex min-h-11 items-center justify-center rounded-xl bg-lime-300 px-4 text-sm font-semibold text-zinc-950 transition-colors hover:bg-lime-200">Open Workout</Link></div> : null}
           </Card>
         ) : (
           <>
