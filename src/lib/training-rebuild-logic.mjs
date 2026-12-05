@@ -395,12 +395,20 @@ export function classifyV2ProgrammeSelection({ programme, otherActiveProgramme, 
 
 export const VINESH_HYPERTROPHY_V3_PROGRAMME_NAME = "V3 – 12-Week Physique Lean Bulk";
 
-const v3Slots = [
-  { weekday: 1, name: "Day 1 — Chest + Triceps" },
-  { weekday: 2, name: "Day 2 — Back + Biceps" },
-  { weekday: 3, name: "Day 3 — Legs + Arm Finisher" },
-  { weekday: 4, name: "Day 4 — Shoulders + Arms" },
-  { weekday: 5, name: "Day 5 — Upper (Width + Chest)" },
+// Only the five names and their relative (chronological) order are fixed —
+// NOT specific weekday numbers. V3's schedule can be moved to any 5
+// distinct weekdays (0-6); e.g. moving Day 4/Day 5 from Thu/Fri to Fri/Sat
+// is a supported schedule change, not an invalid programme. Validating
+// exact weekday:name pairs here (the original design) broke the moment
+// that move happened in production: Day 4 at weekday 5 and Day 5 at
+// weekday 6 matched neither hardcoded pair, so the whole programme read
+// as "invalid" on every screen.
+const v3SlotNamesInOrder = [
+  "Day 1 — Chest + Triceps",
+  "Day 2 — Back + Biceps",
+  "Day 3 — Legs + Arm Finisher",
+  "Day 4 — Shoulders + Arms",
+  "Day 5 — Upper (Width + Chest)",
 ];
 
 /** @typedef {{ kind: "not_installed" } | { kind: "other_active", programmeName: string }} V3ProgrammeAbsentSelection */
@@ -445,9 +453,19 @@ export function classifyV3ProgrammeSelection({ programme, otherActiveProgramme, 
       ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
       : { kind: "inactive", programmeName: programme.name };
   }
-  const expected = new Set(v3Slots.map((slot) => `${slot.weekday}:${slot.name}`));
-  const actual = new Set((slots || []).map((slot) => `${slot.weekday}:${slot.name}`));
-  if (actual.size !== expected.size || [...expected].some((slot) => !actual.has(slot))) {
+  // Exactly 5 slots, on 5 DISTINCT weekdays, whose names - read in
+  // ascending weekday order - are exactly Day 1 through Day 5 in that
+  // order. This rejects a wrong count, a duplicate weekday, a missing or
+  // renamed Day, or Days out of chronological order, while accepting any
+  // 5 distinct weekdays 0-6 those Days happen to sit on.
+  const sortedSlots = [...(slots || [])].sort((left, right) => left.weekday - right.weekday);
+  const distinctWeekdays = new Set(sortedSlots.map((slot) => slot.weekday));
+  const namesInWeekdayOrder = sortedSlots.map((slot) => slot.name);
+  const isValidSchedule =
+    sortedSlots.length === v3SlotNamesInOrder.length &&
+    distinctWeekdays.size === v3SlotNamesInOrder.length &&
+    namesInWeekdayOrder.every((name, index) => name === v3SlotNamesInOrder[index]);
+  if (!isValidSchedule) {
     return { kind: "invalid", programmeName: programme.name };
   }
   return { kind: "active" };
