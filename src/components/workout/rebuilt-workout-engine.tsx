@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { applyTrainingAlternative, createTrainingRequestId, formatTrainingSet, isTrainingSessionExerciseResolved, isWorkingPrescriptionComplete, partitionTrainingSets, validateSubstitutionConfirmation, validateTrainingSetDraft } from "@/lib/training-rebuild-logic.mjs";
-import { createWorkoutTargetModel } from "@/lib/training-coach.mjs";
+import { createWorkoutTargetModel, formatLastToNextLine } from "@/lib/training-coach.mjs";
 import type { RebuiltPreviousPerformanceState, TrainingAlternative, TrainingSessionExercise, TrainingSetDraft, TrainingSetLog, TrainingWorkingSetPrescription } from "@/lib/training-rebuild-types";
 import { RestTimer } from "./rest-timer";
 
@@ -145,6 +145,13 @@ function RebuiltWorkoutExerciseCard({
   const previousPerformance = previousState.status === "available" ? previousState.performance : null;
   const previousAmbiguity = previousState.status === "ambiguous" ? previousState.message : undefined;
   const previousError = previousState.status === "unavailable" ? previousState.message : undefined;
+  // `previous` can hold several recent completed sessions (newest first, not
+  // just the latest); feeding all of them lets the engine apply progression
+  // rules that compare 2-3 sessions (rule 5's two-sessions-below-range drop,
+  // rule 6's three-session plateau), not only the single most recent one.
+  const history = previous.flatMap((state) => state.status === "available"
+    ? [{ exerciseId: state.performance.exerciseId, occurredOn: state.performance.scheduledFor, sets: state.performance.sets }]
+    : []);
   const targetModel = createWorkoutTargetModel({
     exerciseId: exercise.exerciseId,
     loggingUnit: exercise.loggingUnit,
@@ -154,12 +161,15 @@ function RebuiltWorkoutExerciseCard({
     rirTarget: exercise.rirTarget,
     progressionIncrementKg: exercise.progressionIncrementKg,
     workingSetPrescriptions: exercise.workingSetPrescriptions,
-  }, previousPerformance, skipped);
+  }, history, { skipped });
   const targetDetail = targetModel.source === "programme"
     ? previousAmbiguity || (previousError
       ? "Previous performance could not be loaded. Follow the saved programme prescription; no load recommendation is shown."
       : targetModel.detail)
     : targetModel.detail;
+  const lastToNextLine = previousPerformance
+    ? formatLastToNextLine(previousPerformance, targetModel.targets, exercise.loggingUnit, targetModel.decision)
+    : null;
   const selectedAlternative = exercise.alternatives.find((alternative) => alternative.exercise.id === exercise.exerciseId);
   const hasLoggedSets = logs.length > 0;
   const [selectionError, setSelectionError] = useState<string | null>(null);
@@ -238,6 +248,7 @@ function RebuiltWorkoutExerciseCard({
     {!skipped ? <div className="mt-4 rounded-xl border border-sky-300/20 bg-sky-300/[0.06] p-3">
       <div className="flex items-center justify-between gap-3"><p className="text-[10px] font-bold tracking-[0.14em] text-sky-100">TODAY&apos;S TARGET</p><span className="rounded-full border border-sky-200/10 bg-sky-200/[0.06] px-2 py-1 text-[10px] font-bold text-sky-100">{targetModel.label.toUpperCase()}</span></div>
       <p className="mt-2 text-xs leading-5 text-zinc-300">{targetDetail}</p>
+      {lastToNextLine ? <p className="mt-2 rounded-lg border border-sky-200/[0.08] bg-black/15 px-3 py-2 text-xs font-medium text-sky-50">{lastToNextLine}</p> : null}
       <ol className="mt-3 space-y-2">{targetModel.targets.map((target) => {
         const load = exercise.loggingUnit === "bodyweight" ? "Bodyweight" : exercise.loggingUnit === "assistance_kg" ? target.assistanceKg === null ? "No load inferred" : `Assistance ${target.assistanceKg.toFixed(2).replace(/\.00$/, "")} kg` : target.loadKg === null ? "No load inferred" : `${target.loadKg.toFixed(2).replace(/\.00$/, "")} kg`;
         const reps = target.reps === null ? target.technicalFailure ? "Maximum clean reps" : target.repMin === target.repMax ? `${target.repMin} reps` : `${target.repMin}–${target.repMax} reps` : `${target.reps} reps`;

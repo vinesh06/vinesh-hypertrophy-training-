@@ -83,6 +83,7 @@ export function createMockV2Session(plan: MockV2SlotPlan): MockV2Session {
       progressionIncrementKg: selected.progressionIncrementKg,
       prescriptionLabel: selected.prescriptionLabel,
       executionCue: selected.executionCue,
+      supersetGroup: null,
       workingSetPrescriptions: clonePrescriptions(selected.workingSetPrescriptions),
       alternatives: options,
     };

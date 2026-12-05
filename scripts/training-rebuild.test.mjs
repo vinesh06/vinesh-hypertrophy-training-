@@ -19,18 +19,21 @@ import {
   validateTrainingSetDraft,
   validateTrainingSessionExerciseSkip,
   VINESH_HYPERTROPHY_V2_PROGRAMME_NAME,
+  VINESH_HYPERTROPHY_V3_PROGRAMME_NAME,
   classifyV2ProgrammeSelection,
+  recentHistoryOptions,
   selectPreviousComparablePerformance,
 } from "../src/lib/training-rebuild-logic.mjs";
-import { hasExplicitRebuiltTrainingRollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
+import { hasExplicitRebuiltTrainingRollout, hasExplicitV3Rollout } from "../src/lib/training-rebuild-rollout-logic.mjs";
 import { describeMuscleAnalyticsError, rebuiltMuscleWeekRows, rebuiltMuscleWeekStarts, rebuiltMuscleWeekWindow } from "../src/lib/rebuilt-muscle-progress-logic.mjs";
 import { historicalSubmissionFingerprint, historicalWorkoutPayload, validateHistoricalOccurrenceDate, validateHistoricalWorkoutSubmission } from "../src/lib/historical-workout-logic.mjs";
 import {
   isLegacyWorkoutDayComplete,
   legacySessionsForCalendarWeek,
 } from "../src/lib/legacy-workout-session-logic.mjs";
-import { createWorkoutTargetModel, recommendProgression, suggestSubstitutes, summarizeMuscleCredit, validateAnalystRequest } from "../src/lib/training-coach.mjs";
+import { createWorkoutTargetModel, formatLastToNextLine, recommendProgression, suggestSubstitutes, summarizeMuscleCredit, validateAnalystRequest } from "../src/lib/training-coach.mjs";
 import { buildAnalystProviderRequest, createAnalystRateLimiter, minimizeAnalystEvidence, requestGroqTrainingAnalysis, validateAnalystOutput } from "../src/lib/training-analyst-provider.mjs";
+import { isCalibrationWeek, isDeloadWeek, mytDateString, phaseForWeek, resolveProgrammeWeek, validateCycleRestart } from "../src/lib/training-programme-cycle.mjs";
 
 const coachPrescription = { exerciseId: "press", loggingUnit: "external_load_kg", targetSets: 3, repMin: 6, repMax: 10, rirTarget: 2, progressionIncrementKg: 2.5 };
 function coachHistory(reps, occurredOn = "2026-10-10", exerciseId = "press", load = 60, rir = 2) {
@@ -154,7 +157,7 @@ test("workout card target model separates programme baseline from matching-day p
   const rebuildData = await readFile(new URL("../src/lib/training-rebuild-data.ts", import.meta.url), "utf8");
   assert.match(rebuildData, /Multiple completed exercise records match this workout and exercise\. Use the programmed baseline; no history-based progression is shown\./);
   const liveWorkout = await readFile(new URL("../src/components/workout/rebuilt-workout-live-local.tsx", import.meta.url), "utf8");
-  assert.match(liveWorkout, /loadPreviousPerformanceForTrainingSlot\(client, loaded\.session\.trainingSlotId, alternative\.exercise\.id\)/);
+  assert.match(liveWorkout, /loadRecentPerformancesForTrainingSlot\(client, loaded\.session\.trainingSlotId, alternative\.exercise\.id, recentHistoryOptions\(programmeContext\)\)/);
   const baseline = createWorkoutTargetModel(v2CoachPrescription, null);
   assert.equal(baseline.source, "programme");
   assert.match(baseline.detail, /no load is inferred/);
@@ -202,9 +205,13 @@ test("coach reviews sustained comparable decline, never one poor workout", () =>
   assert.notEqual(recommendProgression(coachPrescription, history).decision, "review_reduction");
 });
 
-test("bodyweight never becomes weighted; assistance decreases only by an explicit step", () => {
+test("bodyweight at the top of the range suggests adding load instead of dead-ending on maintain", () => {
   const bodyweight = coachHistory([10, 10, 10], undefined, undefined, null);
-  assert.equal(recommendProgression({ ...coachPrescription, loggingUnit: "bodyweight" }, [bodyweight]).decision, "maintain");
+  const bodyweightResult = recommendProgression({ ...coachPrescription, loggingUnit: "bodyweight" }, [bodyweight]);
+  assert.equal(bodyweightResult.decision, "add_load");
+  assert.equal(bodyweightResult.suggestedExternalLoadKg, 2.5);
+  assert.match(bodyweightResult.uncertainty, /weighted variant/);
+  assert.deepEqual(bodyweightResult.targets.map((set) => set.reps), [10, 10, 10]);
   const assisted = structuredClone(bodyweight); assisted.sets.forEach((set) => { set.assistance_kg = 30; });
   const prescription = { ...coachPrescription, loggingUnit: "assistance_kg" };
   const result = recommendProgression(prescription, [assisted]);
@@ -461,9 +468,11 @@ async function mockedEvidenceLoader() {
   const rebuildLogic = new URL("../src/lib/training-rebuild-logic.mjs", import.meta.url).href;
   const historicalLogic = moduleUrl((await readFile(new URL("../src/lib/historical-workout-logic.mjs", import.meta.url), "utf8"))
     .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
+  const programmeCycle = new URL("../src/lib/training-programme-cycle.mjs", import.meta.url).href;
   const data = moduleUrl((await compile("../src/lib/training-rebuild-data.ts"))
     .replace('"./historical-workout-logic.mjs"', JSON.stringify(historicalLogic))
-    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic))
+    .replace('"./training-programme-cycle.mjs"', JSON.stringify(programmeCycle)));
   const calendar = moduleUrl(await compile("../src/lib/training-calendar.ts"));
   const coach = new URL("../src/lib/training-coach.mjs", import.meta.url).href;
   const context = (await compile("../src/lib/training-analyst-context.ts"))
@@ -480,14 +489,16 @@ async function mockedTrainingRebuildData() {
   const rebuildLogic = new URL("../src/lib/training-rebuild-logic.mjs", import.meta.url).href;
   const historicalLogic = moduleUrl((await readFile(new URL("../src/lib/historical-workout-logic.mjs", import.meta.url), "utf8"))
     .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
+  const programmeCycle = new URL("../src/lib/training-programme-cycle.mjs", import.meta.url).href;
   const data = moduleUrl((await compile("../src/lib/training-rebuild-data.ts"))
     .replace('"./historical-workout-logic.mjs"', JSON.stringify(historicalLogic))
-    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic)));
-  return (await import(data)).loadPreviousPerformanceForTrainingSlot;
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic))
+    .replace('"./training-programme-cycle.mjs"', JSON.stringify(programmeCycle)));
+  return await import(data);
 }
 
 test("slot history adapter selects the expected embedded fields and filters", async () => {
-  const load = await mockedTrainingRebuildData();
+  const { loadPreviousPerformanceForTrainingSlot: load } = await mockedTrainingRebuildData();
   const calls = [];
   const exercise = (exerciseId, skippedAt, sets) => ({ exercise_id: exerciseId, skipped_at: skippedAt, training_set_logs: sets });
   const session = (id, trainingSlotId, scheduledFor, completedAt, exercises) => ({ id, training_slot_id: trainingSlotId, scheduled_for: scheduledFor, completed_at: completedAt, training_session_exercises: exercises });
@@ -581,6 +592,99 @@ test("slot history adapter selects the expected embedded fields and filters", as
     status: "ambiguous",
     message: "Multiple completed exercise records match this workout and exercise. Use the programmed baseline; no history-based progression is shown.",
   });
+});
+
+/** Builds a fake `training_sessions` query matching loadRecentPerformancesForTrainingSlot's exact chain. */
+function fakeRecentSessionsQuery(initialRows) {
+  let rows = initialRows;
+  let orderBy = [];
+  let limitCount = null;
+  const exerciseRows = (row) => row.training_session_exercises || [];
+  const query = {
+    select() { return query; },
+    eq(key, value) {
+      if (key === "training_slot_id") rows = rows.filter((row) => row.training_slot_id === value);
+      else if (key === "training_session_exercises.exercise_id") rows = rows.map((row) => ({ ...row, training_session_exercises: exerciseRows(row).filter((item) => item.exercise_id === value) })).filter((row) => exerciseRows(row).length > 0);
+      else if (key === "training_session_exercises.training_set_logs.set_kind") rows = rows.map((row) => ({ ...row, training_session_exercises: exerciseRows(row).map((item) => ({ ...item, training_set_logs: (item.training_set_logs || []).filter((set) => set.set_kind === value) })).filter((item) => item.training_set_logs.length > 0) })).filter((row) => exerciseRows(row).length > 0);
+      return query;
+    },
+    not(key, operator, value) { if (key === "completed_at" && operator === "is" && value === null) rows = rows.filter((row) => row.completed_at !== null); return query; },
+    is(key, value) { if (key === "training_session_exercises.skipped_at" && value === null) rows = rows.map((row) => ({ ...row, training_session_exercises: exerciseRows(row).filter((item) => item.skipped_at === null) })).filter((row) => exerciseRows(row).length > 0); return query; },
+    order(key, options) { orderBy.push([key, options]); return query; },
+    limit(count) { limitCount = count; return query; },
+    then(resolve) {
+      const ordered = [...rows].sort((left, right) => {
+        for (const [key, options] of orderBy) {
+          const comparison = String(left[key]).localeCompare(String(right[key]));
+          if (comparison) return comparison * (options.ascending === false ? -1 : 1);
+        }
+        return 0;
+      });
+      return Promise.resolve({ data: limitCount === null ? ordered : ordered.slice(0, limitCount), error: null }).then(resolve);
+    },
+  };
+  return { from() { return query; } };
+}
+
+function recentSession(id, trainingSlotId, scheduledFor, reps, load, rir) {
+  return {
+    id, training_slot_id: trainingSlotId, scheduled_for: scheduledFor, completed_at: `${scheduledFor}T12:00:00Z`,
+    training_session_exercises: [{ exercise_id: "ex-press", skipped_at: null, training_set_logs: reps.map((rep, index) => ({ set_kind: "working", set_number: index + 1, load_kg: load, assistance_kg: null, reps: rep, rir_actual: rir })) }],
+  };
+}
+
+test("loader: fetches multiple recent sessions (not just the latest) for rules 5 and 6 through the real data-adapter path", async () => {
+  const { loadRecentPerformancesForTrainingSlot } = await mockedTrainingRebuildData();
+  const { recommendProgression } = await import("../src/lib/training-coach.mjs");
+  const prescription = { exerciseId: "ex-press", loggingUnit: "external_load_kg", targetSets: 3, repMin: 6, repMax: 10, rirTarget: 2, progressionIncrementKg: 2.5 };
+
+  // Rule 5 through the loader: two sessions in a row below the bottom of the range.
+  const belowBottomRows = [
+    recentSession("s2", "slot-chest", "2026-12-14", [5, 5, 5], 60, 2),
+    recentSession("s1", "slot-chest", "2026-12-07", [5, 5, 5], 60, 2),
+  ];
+  const belowBottom = await loadRecentPerformancesForTrainingSlot(fakeRecentSessionsQuery(belowBottomRows), "slot-chest", "ex-press");
+  assert.equal(belowBottom.error, null);
+  assert.equal(belowBottom.data.length, 2, "the loader must return more than just the single latest session");
+  const history5 = belowBottom.data.map((performance) => ({ exerciseId: performance.exerciseId, occurredOn: performance.scheduledFor, sets: performance.sets }));
+  assert.equal(recommendProgression(prescription, history5).decision, "reduce_load");
+
+  // Rule 6 through the loader: three flat, comparable sessions.
+  const stalledRows = [
+    recentSession("s3", "slot-chest", "2026-12-21", [8, 8, 8], 60, 2),
+    recentSession("s2", "slot-chest", "2026-12-14", [8, 8, 8], 60, 2),
+    recentSession("s1", "slot-chest", "2026-12-07", [8, 8, 8], 60, 2),
+  ];
+  const stalled = await loadRecentPerformancesForTrainingSlot(fakeRecentSessionsQuery(stalledRows), "slot-chest", "ex-press");
+  assert.equal(stalled.data.length, 3);
+  const history6 = stalled.data.map((performance) => ({ exerciseId: performance.exerciseId, occurredOn: performance.scheduledFor, sets: performance.sets }));
+  assert.equal(recommendProgression(prescription, history6).decision, "stalled");
+});
+
+test("loader: a deload-week (week 7) session is excluded before the engine ever sees it, so week 8 builds from week 6", async () => {
+  const { loadRecentPerformancesForTrainingSlot } = await mockedTrainingRebuildData();
+  const { recommendProgression } = await import("../src/lib/training-coach.mjs");
+  const startDate = "2026-12-07"; // Monday, matches the 0017 installer's V3 start_date
+  const rows = [
+    recentSession("w7", "slot-chest", "2027-01-18", [10, 10, 10], 60, 2), // week 7 — deload, must be excluded; rir=2 would otherwise read as a clean top-of-range set
+    recentSession("w6", "slot-chest", "2027-01-11", [9, 9, 9], 60, 2),    // week 6 — the real prior session
+    recentSession("w4", "slot-chest", "2026-12-28", [8, 8, 8], 60, 2),    // week 4
+  ];
+  const result = await loadRecentPerformancesForTrainingSlot(fakeRecentSessionsQuery(rows), "slot-chest", "ex-press", { programmeStartDate: startDate });
+  assert.equal(result.error, null);
+  assert.deepEqual(result.data.map((performance) => performance.sessionId), ["w6", "w4"], "the loader itself must drop the week-7 deload session, not merely the engine's own test");
+
+  const prescription = { exerciseId: "ex-press", loggingUnit: "external_load_kg", targetSets: 3, repMin: 6, repMax: 10, rirTarget: 2, progressionIncrementKg: 2.5 };
+  const history = result.data.map((performance) => ({ exerciseId: performance.exerciseId, occurredOn: performance.scheduledFor, sets: performance.sets }));
+  const week8 = recommendProgression(prescription, history, { now: "2027-01-25" });
+  assert.equal(week8.decision, "increase_reps", "week 8 must build on week 6's 9/9/9, never week 7's deload 10/10/10");
+  assert.deepEqual(week8.targets.map((set) => set.reps), [10, 10, 10]);
+
+  // Without the deload-week exclusion, the same raw rows would wrongly use
+  // week 7's numbers as "latest" and recommend increase_load instead.
+  const withoutExclusion = await loadRecentPerformancesForTrainingSlot(fakeRecentSessionsQuery(rows), "slot-chest", "ex-press");
+  const unfilteredHistory = withoutExclusion.data.map((performance) => ({ exerciseId: performance.exerciseId, occurredOn: performance.scheduledFor, sets: performance.sets }));
+  assert.equal(recommendProgression(prescription, unfilteredHistory, { now: "2027-01-25" }).decision, "increase_load");
 });
 
 function fakeReadClient(tables) {
@@ -814,6 +918,13 @@ test("legacy routes remain selected unless both rollout approvals are true", () 
   assert.equal(hasExplicitRebuiltTrainingRollout("true", "true"), true);
 });
 
+test("V3 has its own rollout approval, independent of the V2 rollout flag", () => {
+  assert.equal(hasExplicitV3Rollout("true", undefined), false);
+  assert.equal(hasExplicitV3Rollout("true", "false"), false);
+  assert.equal(hasExplicitV3Rollout("false", "true"), false, "V3 still requires the base rebuilt flag");
+  assert.equal(hasExplicitV3Rollout("true", "true"), true);
+});
+
 test("historical workout dates use an explicit Malaysia calendar boundary", () => {
   assert.equal(validateHistoricalOccurrenceDate("2026-10-13", "2026-10-14"), null);
   assert.match(validateHistoricalOccurrenceDate("2026-10-14", "2026-10-14"), /before today/);
@@ -847,9 +958,11 @@ test("historical adapter calls only the authenticated RPC and translates known e
   const compile = async (path) => ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
   const logic = new URL("../src/lib/historical-workout-logic.mjs", import.meta.url).href;
   const rebuildLogic = new URL("../src/lib/training-rebuild-logic.mjs", import.meta.url).href;
+  const programmeCycle = new URL("../src/lib/training-programme-cycle.mjs", import.meta.url).href;
   const source = (await compile("../src/lib/training-rebuild-data.ts"))
     .replace('"./historical-workout-logic.mjs"', JSON.stringify(logic))
-    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic));
+    .replace('"./training-rebuild-logic.mjs"', JSON.stringify(rebuildLogic))
+    .replace('"./training-programme-cycle.mjs"', JSON.stringify(programmeCycle));
   const adapter = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
   const submission = {
     trainingSlotId: "11111111-1111-1111-1111-111111111111", occurredOn: "2026-10-13", requestId: "22222222-2222-2222-2222-222222222222",
@@ -1065,4 +1178,295 @@ test("skip proposal keeps session ownership, immutability, and analytics protect
   assert.match(engine, /Complete or explicitly skip each exercise before finishing/);
   assert.match(engine, /const stateLabel = skipped \? "SKIPPED" : complete \? "COMPLETED" : hasLoggedSets \? "IN PROGRESS" : "NOT STARTED"/);
   assert.match(history, /Skipped\{exercise\.skipped_reason/);
+});
+
+// --- V3 12-week programme: rules 3, 5, 6, 7 and edge cases -----------------
+
+test("rule 3: reps at the top with RIR above the range (too easy) increases weight, same as an exact match", () => {
+  const tooEasy = coachHistory([10, 10, 10], undefined, undefined, 60, 4); // rirTarget is 2; 4 is above the range
+  const result = recommendProgression(coachPrescription, [tooEasy]);
+  assert.equal(result.decision, "increase_load");
+  assert.deepEqual(result.targets.map((set) => [set.loadKg, set.reps]), [[62.5, 6], [62.5, 6], [62.5, 6]]);
+});
+
+test("rule 4: reps below the top with RIR above the range keeps the weight and pushes reps, not a load increase", () => {
+  const belowTopTooEasy = coachHistory([8, 8, 8], undefined, undefined, 60, 4);
+  const result = recommendProgression(coachPrescription, [belowTopTooEasy]);
+  assert.equal(result.decision, "maintain");
+  assert.match(result.uncertainty, /easier RIR than prescribed/);
+  assert.deepEqual(result.targets.map((set) => [set.loadKg, set.reps]), [[60, 9], [60, 9], [60, 9]]);
+});
+
+test("rule 5: a set below the bottom of the range rebuilds at the same load; two sessions in a row drop the load ~10%", () => {
+  const belowBottom = coachHistory([5, 5, 5], "2026-10-10");
+  const once = recommendProgression(coachPrescription, [belowBottom]);
+  assert.equal(once.decision, "rebuild");
+  assert.deepEqual(once.targets.map((set) => [set.loadKg, set.reps]), [[60, 6], [60, 6], [60, 6]]);
+
+  const twice = recommendProgression(coachPrescription, [belowBottom, coachHistory([5, 5, 5], "2026-10-06")]);
+  assert.equal(twice.decision, "reduce_load");
+  assert.deepEqual(twice.targets.map((set) => [set.loadKg, set.reps]), [[54, 6], [54, 6], [54, 6]]);
+
+  // An exact single-number target (repMin === repMax, as most V2 per-set
+  // prescriptions use) has no "bottom" distinct from its top — missing it is
+  // rule 1/4 territory (increase_reps), never rule 5's rebuild/reduce_load.
+  const missed = recommendProgression(v2CoachPrescription, [v2CoachHistory([12, 8, 8], [3, 2, 1])]);
+  assert.equal(missed.decision, "increase_reps");
+});
+
+test("rule 6: three comparable sessions with no added reps and no better estimated 1RM are flagged stalled, not a silent repeat", () => {
+  const flat = [coachHistory([8, 8, 8], "2026-10-10"), coachHistory([8, 8, 8], "2026-10-06"), coachHistory([8, 8, 8], "2026-10-02")];
+  assert.equal(recommendProgression(coachPrescription, flat).decision, "stalled");
+  // A real decline keeps the sharper, pre-existing review_reduction signal.
+  const declining = [coachHistory([6, 6, 6], "2026-10-10"), coachHistory([8, 8, 8], "2026-10-06"), coachHistory([9, 9, 9], "2026-10-02")];
+  assert.equal(recommendProgression(coachPrescription, declining).decision, "review_reduction");
+});
+
+test("rule 7: a 2+ week gap since the last performance forces recalibration instead of a stale recommendation", () => {
+  const stale = coachHistory([10, 10, 10], "2026-10-01");
+  const recentEnough = recommendProgression(coachPrescription, [stale], { now: "2026-10-10" }); // 9 days
+  assert.equal(recentEnough.decision, "increase_load");
+  const tooLongAgo = recommendProgression(coachPrescription, [stale], { now: "2026-10-16" }); // 15 days
+  assert.equal(tooLongAgo.decision, "recalibrate");
+  assert.match(tooLongAgo.uncertainty, /new baseline/);
+  // A substitution (different exerciseId) already has no matching history and
+  // recalibrates for free, with or without a `now` gap check.
+  assert.equal(recommendProgression(coachPrescription, [coachHistory([10, 10, 10], undefined, "other-machine")], { now: "2026-10-10" }).decision, "insufficient_data");
+});
+
+test("DB per-hand step: a 2 kg dumbbell increment is applied per hand, not doubled or halved", () => {
+  const dbPrescription = { ...coachPrescription, progressionIncrementKg: 2 };
+  const ready = recommendProgression(dbPrescription, [coachHistory([10, 10, 10], undefined, undefined, 20)]);
+  assert.equal(ready.decision, "increase_load");
+  assert.ok(ready.targets.every((set) => set.loadKg === 22), "each dumbbell's own recorded weight increases by exactly the configured per-hand step");
+});
+
+test("missed session: carrying the last target forward is unaffected by how many days passed, short of the 2-week recalibration gap", () => {
+  const history = [coachHistory([10, 10, 10], "2026-10-01")];
+  const dayAfter = recommendProgression(coachPrescription, history, { now: "2026-10-02" });
+  const afterAMissedWeek = recommendProgression(coachPrescription, history, { now: "2026-10-08" }); // a whole week missed, still under 14 days
+  assert.deepEqual(dayAfter.targets, afterAMissedWeek.targets);
+  assert.equal(dayAfter.decision, afterAMissedWeek.decision);
+});
+
+test("createWorkoutTargetModel: calibration and deload weeks short-circuit the engine with their own prescription", () => {
+  const calibration = createWorkoutTargetModel(v2CoachPrescription, [], { phase: "calibration" });
+  assert.equal(calibration.source, "calibration");
+  assert.equal(calibration.label, "Find a working weight");
+  assert.deepEqual(calibration.targets.map((set) => set.reps), [null, null, null]);
+
+  const history = [{ exerciseId: v2CoachPrescription.exerciseId, occurredOn: "2026-10-12", sets: v2CoachHistory([12, 9, 8], [3, 2, 1]).sets }];
+  const deload = createWorkoutTargetModel(v2CoachPrescription, history, { phase: "deload" });
+  assert.equal(deload.source, "deload");
+  assert.equal(deload.label, "Deload — hold weight");
+  assert.equal(deload.targets.length, 2, "~60% of 3 prescribed sets rounds to 2");
+  assert.ok(deload.targets.every((set) => set.rirMin === 3 && set.rirMax === 3));
+  assert.ok(deload.targets.every((set) => set.loadKg === 60), "deload holds the last known working weight");
+
+  const skipped = createWorkoutTargetModel(v2CoachPrescription, history, { skipped: true });
+  assert.equal(skipped.source, "skipped");
+  assert.equal(createWorkoutTargetModel(v2CoachPrescription, history, true).source, "skipped", "the legacy boolean call style still works");
+});
+
+test("formatLastToNextLine renders the exact requested per-set Last -> Next summary with a reason", () => {
+  const last = { sets: [{ set_number: 1, reps: 10, rir_actual: 2, load_kg: 28, assistance_kg: null }, { set_number: 2, reps: 9, rir_actual: 2, load_kg: 28, assistance_kg: null }, { set_number: 3, reps: 8, rir_actual: 2, load_kg: 28, assistance_kg: null }] };
+  const nextReps = [{ reps: 10 }, { reps: 10 }, { reps: 9 }];
+  assert.equal(formatLastToNextLine(last, nextReps, "external_load_kg", "increase_reps"), "Last: 28 kg x 10 / 9 / 8 @ RIR 2  ->  Next: 28 kg x 10 / 10 / 9");
+
+  const lastAtTop = { sets: [{ set_number: 1, reps: 10, rir_actual: 1, load_kg: 28, assistance_kg: null }, { set_number: 2, reps: 10, rir_actual: 1, load_kg: 28, assistance_kg: null }, { set_number: 3, reps: 10, rir_actual: 1, load_kg: 28, assistance_kg: null }] };
+  const nextLoad = [{ reps: 6, loadKg: 30 }, { reps: 6, loadKg: 30 }, { reps: 6, loadKg: 30 }];
+  assert.equal(formatLastToNextLine(lastAtTop, nextLoad, "external_load_kg", "increase_load"), "Last: 28 kg x 10 / 10 / 10 @ RIR 1  ->  Next: 30 kg x 6 / 6 / 6 (add weight)");
+});
+
+// --- 12-week cycle: MYT phase resolution, deload exclusion, restart override
+
+test("phase schedule matches weeks 1-2 calibration, 7 and 12 deload, the rest progression", () => {
+  assert.equal(phaseForWeek(1), "calibration"); assert.equal(phaseForWeek(2), "calibration");
+  for (const week of [3, 4, 5, 6, 8, 9, 10, 11]) assert.equal(phaseForWeek(week), "progression");
+  assert.equal(phaseForWeek(7), "deload"); assert.equal(phaseForWeek(12), "deload");
+  assert.ok(isCalibrationWeek(1) && !isCalibrationWeek(3));
+  assert.ok(isDeloadWeek(7) && isDeloadWeek(12) && !isDeloadWeek(6));
+});
+
+test("MYT date edge: an instant can already be the next Malaysia calendar day while UTC still reads the previous day", () => {
+  // 11pm Sunday already in Malaysia time stays Sunday.
+  assert.equal(mytDateString("2026-12-13T23:30:00+08:00"), "2026-12-13");
+  // The same wall-clock hour expressed in UTC is Malaysia-local 7:30am Monday.
+  assert.equal(mytDateString("2026-12-13T23:30:00Z"), "2026-12-14");
+});
+
+test("week 8 targets come from week 6: a deload-week (week 7) session is excluded from progression history", () => {
+  const startDate = "2026-12-07"; // Monday — programme start date
+  // One entry per week's Monday session for this slot/exercise.
+  const sessions = [
+    { exerciseId: "press", occurredOn: "2026-12-07", reps: [6, 6, 6] },  // week 1 — calibration, irrelevant here
+    { exerciseId: "press", occurredOn: "2026-12-28", reps: [8, 8, 8] },  // week 4
+    { exerciseId: "press", occurredOn: "2027-01-11", reps: [9, 9, 9] },  // week 6 — the real prior session
+    { exerciseId: "press", occurredOn: "2027-01-18", reps: [10, 10, 10] }, // week 7 — deload, must be excluded
+  ].map((entry) => ({ exerciseId: entry.exerciseId, occurredOn: entry.occurredOn, sets: entry.reps.map((rep, index) => ({ set_number: index + 1, set_kind: "working", reps: rep, rir_actual: 2, load_kg: 60, assistance_kg: null })) }));
+
+  // This mirrors the filter the data layer applies before calling the coach:
+  // drop any session whose own week falls in a deload phase.
+  const progressionOnlyHistory = sessions.filter((entry) => !isDeloadWeek(resolveProgrammeWeek(startDate, entry.occurredOn).weekNumber));
+  assert.equal(progressionOnlyHistory.length, 3, "the week-7 deload session is excluded");
+  assert.equal(resolveProgrammeWeek(startDate, "2027-01-18").weekNumber, 7);
+
+  const week8Recommendation = recommendProgression(coachPrescription, progressionOnlyHistory, { now: "2027-01-25" }); // week 8
+  assert.equal(week8Recommendation.decision, "increase_reps", "with the deload session excluded, week 8 builds from week 6's 9/9/9, not week 7's 10/10/10");
+  assert.deepEqual(week8Recommendation.targets.map((set) => set.reps), [10, 10, 10]);
+});
+
+test("manual restart-from-week-N override anchors the cycle to a new date instead of the original start date", () => {
+  assert.match(validateCycleRestart(0) || "", /between 1 and 12/);
+  assert.match(validateCycleRestart(13) || "", /between 1 and 12/);
+  assert.equal(validateCycleRestart(5), null);
+  const withoutRestart = resolveProgrammeWeek("2026-12-07", "2027-03-01"); // far past week 12 with no override
+  assert.ok(withoutRestart.weekNumber > 12);
+  const restarted = resolveProgrammeWeek("2026-12-07", "2027-03-01", { restartDate: "2027-03-01", restartWeek: 3 });
+  assert.equal(restarted.weekNumber, 3);
+  assert.equal(restarted.phase, "progression");
+  const aWeekAfterRestart = resolveProgrammeWeek("2026-12-07", "2027-03-08", { restartDate: "2027-03-01", restartWeek: 3 });
+  assert.equal(aWeekAfterRestart.weekNumber, 4);
+});
+
+// --- Page-level wiring: V2/V3 programme detection and deload exclusion ----
+
+test("recentHistoryOptions only populates deload-exclusion options for V3; V2 always gets none", () => {
+  assert.deepEqual(recentHistoryOptions({ kind: "v3", startDate: "2026-12-07", cycleRestart: null }), { programmeStartDate: "2026-12-07", cycleRestart: null });
+  assert.deepEqual(recentHistoryOptions({ kind: "v3", startDate: "2026-12-07", cycleRestart: { restartDate: "2027-03-01", restartWeek: 3 } }), { programmeStartDate: "2026-12-07", cycleRestart: { restartDate: "2027-03-01", restartWeek: 3 } });
+  assert.deepEqual(recentHistoryOptions({ kind: "v2", startDate: "2026-12-04", cycleRestart: null }), {});
+  assert.deepEqual(recentHistoryOptions(null), {});
+});
+
+test("the live workout component tries V2's explicit selector first, falling back to V3's equally explicit one only when V2 itself reports another programme is active", async () => {
+  const source = await readFile(new URL("../src/components/workout/rebuilt-workout-live-local.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /loadActiveRebuiltProgram/, "must not introduce a generic, under-validated active-programme lookup");
+  assert.match(source, /const v2 = await loadV2RebuiltProgram\(client\);/);
+  assert.match(source, /v2\.data\.kind === "other_active"/, "V3 is only ever checked after V2 itself says some other programme is active");
+  assert.match(source, /const v3 = await loadV3RebuiltProgram\(client\);/);
+  assert.match(source, /setProgrammeContext\(\{ kind: "v3", startDate: v3\.data\.program\.startDate, cycleRestart: v3\.data\.program\.cycleRestart \}\)/);
+  assert.match(source, /setProgrammeContext\(\{ kind: "v2", startDate: v2\.data\.program\.startDate, cycleRestart: null \}\)/, "V2 must always store a null cycleRestart");
+  // Both call sites — page start (`start()`) and the exercise-substitution
+  // path — must run their history fetch through the same deload-aware
+  // options, not a hand-rolled or omitted one.
+  assert.match(source, /const historyOptions = recentHistoryOptions\(programmeContext\);/);
+  assert.match(source, /loadRecentPerformancesForTrainingSlot\(client, session\.data\.session\.trainingSlotId, exercise\.exerciseId, historyOptions\)/);
+  assert.match(source, /loadRecentPerformancesForTrainingSlot\(client, loaded\.session\.trainingSlotId, alternative\.exercise\.id, recentHistoryOptions\(programmeContext\)\)/);
+});
+
+function fakeProgrammeClient(tables) {
+  function buildQuery(table) {
+    let rows = tables[table] || [];
+    let orderBy = [];
+    let limitCount = null;
+    const query = {
+      select() { return query; },
+      eq(key, value) { rows = rows.filter((row) => row[key] === value); return query; },
+      neq(key, value) { rows = rows.filter((row) => row[key] !== value); return query; },
+      order(key, options) { orderBy.push([key, options]); return query; },
+      limit(count) { limitCount = count; return query; },
+      then(resolve) {
+        const ordered = [...rows].sort((left, right) => {
+          for (const [key, options] of orderBy) {
+            const comparison = String(left[key]).localeCompare(String(right[key]));
+            if (comparison) return comparison * (options?.ascending === false ? -1 : 1);
+          }
+          return 0;
+        });
+        return Promise.resolve({ data: limitCount === null ? ordered : ordered.slice(0, limitCount), error: null }).then(resolve);
+      },
+    };
+    return query;
+  }
+  return { from(table) { return buildQuery(table); } };
+}
+
+test("integration: the exact chain the live page runs — V2 reports another programme active, V3's own selector confirms it, build deload-exclusion options, then fetch history — excludes the week-7 deload session so week 8 builds from week 6", async () => {
+  const { loadV2RebuiltProgram, loadV3RebuiltProgram, loadRecentPerformancesForTrainingSlot } = await mockedTrainingRebuildData();
+  const { recommendProgression } = await import("../src/lib/training-coach.mjs");
+
+  const tables = {
+    training_programs: [{ id: "prog-v3", name: VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, is_active: true, start_date: "2026-12-07", programme_guidance: [], cycle_restart_date: null, cycle_restart_week: null }],
+    training_program_slots: [
+      { id: "slot-1", program_id: "prog-v3", weekday: 1, name: "Day 1 — Chest + Triceps", training_intent: "x", order_index: 1 },
+      { id: "slot-2", program_id: "prog-v3", weekday: 2, name: "Day 2 — Back + Biceps", training_intent: "x", order_index: 2 },
+      { id: "slot-3", program_id: "prog-v3", weekday: 3, name: "Day 3 — Legs + Arm Finisher", training_intent: "x", order_index: 3 },
+      { id: "slot-4", program_id: "prog-v3", weekday: 4, name: "Day 4 — Shoulders + Arms", training_intent: "x", order_index: 4 },
+      { id: "slot-5", program_id: "prog-v3", weekday: 5, name: "Day 5 — Upper (Width + Chest)", training_intent: "x", order_index: 5 },
+    ],
+  };
+  const client = fakeProgrammeClient(tables);
+
+  // Step 1: exactly what loadProgram() does first — V2's own explicit,
+  // schedule-validated selector, which (correctly) does not recognize this
+  // V3-named programme as V2 and reports it as "some other programme".
+  const v2 = await loadV2RebuiltProgram(client);
+  assert.equal(v2.data.kind, "other_active");
+
+  // Step 2: exactly what loadProgram() does next — ask V3's own equally
+  // explicit, equally schedule-validated selector to confirm it.
+  const programme = await loadV3RebuiltProgram(client);
+  assert.equal(programme.data.kind, "active");
+  assert.equal(programme.data.program.startDate, "2026-12-07");
+  const programmeContext = { kind: "v3", startDate: programme.data.program.startDate, cycleRestart: programme.data.program.cycleRestart };
+
+  // Step 3: exactly what start()/onSelectAlternative build before fetching history.
+  const historyOptions = recentHistoryOptions(programmeContext);
+  assert.deepEqual(historyOptions, { programmeStartDate: "2026-12-07", cycleRestart: null });
+
+  // Step 4: the same loader call the page makes, with those exact options.
+  const sessionsClient = fakeRecentSessionsQuery([
+    recentSession("w7", "slot-chest", "2027-01-18", [10, 10, 10], 60, 2), // week 7 — deload
+    recentSession("w6", "slot-chest", "2027-01-11", [9, 9, 9], 60, 2),    // week 6 — the real prior session
+    recentSession("w4", "slot-chest", "2026-12-28", [8, 8, 8], 60, 2),    // week 4
+  ]);
+  const recent = await loadRecentPerformancesForTrainingSlot(sessionsClient, "slot-chest", "ex-press", historyOptions);
+  assert.deepEqual(recent.data.map((performance) => performance.sessionId), ["w6", "w4"], "the page-level options must exclude the week-7 deload session");
+
+  const prescription = { exerciseId: "ex-press", loggingUnit: "external_load_kg", targetSets: 3, repMin: 6, repMax: 10, rirTarget: 2, progressionIncrementKg: 2.5 };
+  const history = recent.data.map((performance) => ({ exerciseId: performance.exerciseId, occurredOn: performance.scheduledFor, sets: performance.sets }));
+  const week8 = recommendProgression(prescription, history, { now: "2027-01-25" });
+  assert.equal(week8.decision, "increase_reps", "week 8, reached through the full page-level chain, must build on week 6's 9/9/9");
+  assert.deepEqual(week8.targets.map((set) => set.reps), [10, 10, 10]);
+});
+
+test("deployment safety: a missing superset_group column (0017 not yet applied) falls back gracefully instead of failing the whole query", async () => {
+  const { loadSlotAlternatives } = await mockedTrainingRebuildData();
+  let selectedColumns = [];
+  const row = { id: "se-1", role_key: "incline-press", is_default: true, exercise_id: "ex-1", order_index: 1, target_sets: 3, rep_min: 6, rep_max: 10, rir_target: 1.5, rest_seconds: 150, progression_increment_kg: 2.5, prescription_label: null, execution_cue: null, working_set_prescriptions: [], exercise_library: { id: "ex-1", display_name: "Incline Press", description: null, logging_unit: "external_load_kg", equipment: ["dumbbells"] } };
+  const query = {
+    select(columns) { selectedColumns.push(columns); return query; },
+    eq() { return query; },
+    order() { return query; },
+    then(resolve) {
+      const isFirstAttempt = selectedColumns.length === 1;
+      if (isFirstAttempt && selectedColumns[0].includes("superset_group")) {
+        return Promise.resolve({ data: null, error: { code: "42703", message: 'column "superset_group" does not exist' } }).then(resolve);
+      }
+      return Promise.resolve({ data: [row], error: null }).then(resolve);
+    },
+  };
+  const result = await loadSlotAlternatives({ from() { return query; } }, "slot-1");
+  assert.equal(result.error, null, "a missing superset_group column must not fail the whole query");
+  assert.equal(selectedColumns.length, 2, "it must retry once, without the optional column, after the first attempt fails");
+  assert.ok(!selectedColumns[1].includes("superset_group"), "the retry must omit the missing column");
+  assert.equal(result.data[0].supersetGroup, null, "missing superset_group defaults to null rather than throwing");
+});
+
+test("integration: the same chain for V2 never populates deload-exclusion options, so V2's own history is never filtered by a cycle it doesn't have", async () => {
+  const { loadV2RebuiltProgram } = await mockedTrainingRebuildData();
+  const tables = {
+    training_programs: [{ id: "prog-v2", name: VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, is_active: true, start_date: "2026-10-19", programme_guidance: [] }],
+    training_program_slots: [
+      { id: "s1", program_id: "prog-v2", weekday: 1, name: "Upper A", training_intent: "x", order_index: 1 },
+      { id: "s2", program_id: "prog-v2", weekday: 2, name: "Lower A", training_intent: "x", order_index: 2 },
+      { id: "s3", program_id: "prog-v2", weekday: 4, name: "Upper B", training_intent: "x", order_index: 3 },
+      { id: "s4", program_id: "prog-v2", weekday: 5, name: "Lower B", training_intent: "x", order_index: 4 },
+      { id: "s5", program_id: "prog-v2", weekday: 6, name: "Specialization", training_intent: "x", order_index: 5 },
+    ],
+  };
+  const v2 = await loadV2RebuiltProgram(fakeProgrammeClient(tables));
+  assert.equal(v2.data.kind, "active");
+  const programmeContext = { kind: "v2", startDate: v2.data.program.startDate, cycleRestart: null };
+  assert.deepEqual(recentHistoryOptions(programmeContext), {});
 });

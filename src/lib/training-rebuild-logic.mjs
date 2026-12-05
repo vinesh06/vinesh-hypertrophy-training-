@@ -121,6 +121,48 @@ export function selectPreviousComparablePerformance(sessions, trainingSlotId, ex
 }
 
 /**
+ * The multi-session counterpart to selectPreviousComparablePerformance,
+ * needed for progression rules that compare 2-3 recent sessions (a
+ * below-the-bottom-of-the-range rebuild dropping load, or a three-session
+ * plateau), not just the single latest one. Same ownership/exercise/working-
+ * set scoping; an ambiguous session (more than one matching, non-skipped
+ * session exercise) is dropped rather than guessed at, exactly as the single-
+ * performance selector already refuses to guess. Returns performances in the
+ * same `{sessionId, scheduledFor, completedAt, exerciseId, sets}` shape as
+ * selectPreviousComparablePerformance's "available" result, newest first,
+ * capped at `limit`.
+ *
+ * @returns {{ performances: { sessionId: string, scheduledFor: string, completedAt: string, exerciseId: string, sets: { set_kind: "warmup" | "working", set_number: number, load_kg: number | null, assistance_kg: number | null, reps: number, rir_actual: number | null }[] }[], ambiguousCount: number }}
+ */
+export function selectRecentComparablePerformances(sessions, trainingSlotId, exerciseId, limit = 6) {
+  const resolved = (sessions || [])
+    .filter((session) => session?.trainingSlotId === trainingSlotId && Boolean(session?.completedAt))
+    .map((session) => {
+      const matchingExercises = (session.exercises || [])
+        .filter((item) => item?.exerciseId === exerciseId && !item?.skippedAt)
+        .map((exercise) => ({
+          ...exercise,
+          sets: (exercise.sets || [])
+            .filter((set) => set?.set_kind === "working")
+            .sort((left, right) => left.set_number - right.set_number),
+        }))
+        .filter((exercise) => exercise.sets.length > 0);
+      if (!matchingExercises.length) return null;
+      if (matchingExercises.length > 1) return { ambiguous: true, sessionId: session.sessionId, scheduledFor: session.scheduledFor, completedAt: session.completedAt };
+      return { ambiguous: false, sessionId: session.sessionId, scheduledFor: session.scheduledFor, completedAt: session.completedAt, sets: matchingExercises[0].sets };
+    })
+    .filter(Boolean)
+    .sort((left, right) => right.scheduledFor.localeCompare(left.scheduledFor) || right.completedAt.localeCompare(left.completedAt));
+
+  const ambiguousCount = resolved.filter((entry) => entry.ambiguous).length;
+  const performances = resolved
+    .filter((entry) => !entry.ambiguous)
+    .slice(0, limit)
+    .map((entry) => ({ sessionId: entry.sessionId, scheduledFor: entry.scheduledFor, completedAt: entry.completedAt, exerciseId, sets: entry.sets }));
+  return { performances, ambiguousCount };
+}
+
+/**
  * Present a training week Monday through Sunday while preserving the schedule
  * stored on programme slots. A missing persisted weekday is intentionally a
  * rest day, not a fallback to any other training slot.
@@ -298,6 +340,65 @@ export function classifyV2ProgrammeSelection({ programme, otherActiveProgramme, 
     return { kind: "invalid", programmeName: programme.name };
   }
   return { kind: "active" };
+}
+
+export const VINESH_HYPERTROPHY_V3_PROGRAMME_NAME = "V3 – 12-Week Physique Lean Bulk";
+
+const v3Slots = [
+  { weekday: 1, name: "Day 1 — Chest + Triceps" },
+  { weekday: 2, name: "Day 2 — Back + Biceps" },
+  { weekday: 3, name: "Day 3 — Legs + Arm Finisher" },
+  { weekday: 4, name: "Day 4 — Shoulders + Arms" },
+  { weekday: 5, name: "Day 5 — Upper (Width + Chest)" },
+];
+
+/** @typedef {{ kind: "not_installed" } | { kind: "other_active", programmeName: string }} V3ProgrammeAbsentSelection */
+/** @typedef {{ kind: "active" } | { kind: "inactive", programmeName: string } | { kind: "invalid", programmeName: string }} V3ProgrammePresentSelection */
+/** @typedef {V3ProgrammeAbsentSelection | V3ProgrammePresentSelection} V3ProgrammeSelectionStatus */
+
+/**
+ * @overload
+ * @param {{ programme: null, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V3ProgrammeAbsentSelection}
+ */
+/**
+ * @overload
+ * @param {{ programme: V2ProgrammeCandidate, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V3ProgrammePresentSelection}
+ */
+/**
+ * The V3 counterpart to classifyV2ProgrammeSelection, same contract and
+ * semantics, its own five-day schedule.
+ *
+ * @param {{ programme: V2ProgrammeCandidate | null, otherActiveProgramme: V2OtherActiveProgramme, slots?: V2ProgrammeScheduleSlot[] }} input
+ * @returns {V3ProgrammeSelectionStatus}
+ */
+export function classifyV3ProgrammeSelection({ programme, otherActiveProgramme, slots = [] }) {
+  if (!programme) {
+    return otherActiveProgramme
+      ? { kind: "other_active", programmeName: otherActiveProgramme.name || "another rebuilt programme" }
+      : { kind: "not_installed" };
+  }
+  if (!programme.isActive) return { kind: "inactive", programmeName: programme.name };
+  const expected = new Set(v3Slots.map((slot) => `${slot.weekday}:${slot.name}`));
+  const actual = new Set((slots || []).map((slot) => `${slot.weekday}:${slot.name}`));
+  if (actual.size !== expected.size || [...expected].some((slot) => !actual.has(slot))) {
+    return { kind: "invalid", programmeName: programme.name };
+  }
+  return { kind: "active" };
+}
+
+/**
+ * Only V3 carries a calibration/progression/deload cycle, so only V3's
+ * history should ever be deload-filtered. Passing these options for V2
+ * would wrongly impose a cycle it was never designed with onto its own,
+ * otherwise-ordinary training history — V2 must always get back `{}`.
+ * @param {{ kind: "v2" | "v3", startDate: string, cycleRestart: { restartDate: string, restartWeek: number } | null } | null} programmeContext
+ */
+export function recentHistoryOptions(programmeContext) {
+  return programmeContext?.kind === "v3"
+    ? { programmeStartDate: programmeContext.startDate, cycleRestart: programmeContext.cycleRestart }
+    : {};
 }
 
 /** Client-side feedback only. The confirmation RPC remains authoritative. */
