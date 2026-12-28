@@ -50,13 +50,11 @@ The canonical hosted V2 forward migration is `0014_vinesh_hypertrophy_v2_forward
 - The progression engine (`src/lib/training-coach.mjs`) now implements the full eight-rule double-progression contract this program needs: exact RIR-range matching (already V2's canonical behaviour, unlike the legacy ±1-RIR-tolerance engine), load increases on a too-easy top set, a rebuild/10%-reduction path for reps below the bottom of the range, a three-session "stalled" flag distinct from the existing sharper decline signal, 2+ week recalibration, and a bodyweight exercise now suggests adding external load or a weighted variant instead of dead-ending on "maintain".
 - The 12-week calibration/progression/deload cycle (`src/lib/training-programme-cycle.mjs`) is computed purely from the programme's `start_date` in Malaysia local time (`Asia/Kuala_Lumpur`), never UTC, with an explicit "restart from week N" override (`set_training_programme_cycle_restart`) for when the calendar and the actual training cycle drift apart. A deload week is excluded from progression history, so the week after a deload compares against the last normal training week.
 - A new, display-only `superset_group` column on `training_slot_exercises`/`training_session_exercises` groups exercises like a curl + pushdown superset without changing ownership, RLS, or any write path.
-- `suggestSubstitutes` in `training-coach.mjs` still excludes weighted pull-ups and seated calf raise from its ad-hoc "suggest an alternative" list; V3 does not rely on that path for its own bodyweight-pull-up/lat-pulldown or standing-calf-raise choices, so there is no conflict.
 
 ## Stack and architecture
 
 - Next.js 16 App Router, React 19, TypeScript, and Tailwind CSS.
 - Supabase Auth, PostgreSQL, SSR clients, Row Level Security (RLS), and authenticated RPCs.
-- Groq Training Analyst through a server-only API route; it receives bounded, user-scoped context rather than direct database access.
 
 The legacy system stores programme exercises directly against workout days. The rebuilt foundation separates canonical exercises, programme slots, permitted alternatives, actual session exercises, and warm-up versus working-set logs. History and PRs in the rebuilt system belong to the exercise actually performed, while the prescribed slot remains available as context.
 
@@ -69,7 +67,7 @@ The legacy system stores programme exercises directly against workout days. The 
 Historical rebuilt sessions recorded through the approved `0012` artifact use
 `occurred_on` as their actual workout date, while `completed_at` remains the
 audit timestamp and `scheduled_for` remains the fallback for pre-historical
-live rows. Rebuilt dashboard completion, history, Analyst chronology, muscle
+live rows. Rebuilt dashboard completion, history, muscle
 volume, progress counts, and calendar completion all use the
 `coalesce(occurred_on, scheduled_for)` date exposed by the authenticated
 `training_completed_sessions` RPC. This prevents a past workout saved today
@@ -92,13 +90,11 @@ Set only the values required by your local environment in `.env.local`:
 ```env
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
-GROQ_API_KEY=
-GROQ_MODEL=openai/gpt-oss-20b
 ENABLE_REBUILT_TRAINING=false
 ENABLE_REBUILT_TRAINING_ROLLOUT=false
 ```
 
-`GROQ_API_KEY` is optional and server-only. Never commit `.env.local`, a service-role key, access token, or any secret. Public Supabase URL and publishable-key variables are intentionally browser-visible; authorization remains enforced by Supabase RLS.
+Never commit `.env.local`, a service-role key, access token, or any secret. Public Supabase URL and publishable-key variables are intentionally browser-visible; authorization remains enforced by Supabase RLS.
 
 ## Database migrations
 
@@ -113,8 +109,6 @@ Reviewed but not auto-applied forward changes live in [`supabase/proposals`](sup
 See [supabase/README.md](supabase/README.md) for migration and security details.
 
 ## Validation
-
-The read-only coaching foundation at `/app/analyst` provides exercise-specific next-session targets and equipment alternatives. It is linked from the Dashboard and an active rebuilt workout. Expanded Groq conversation and persistent substitution/preferences await explicit approval; see [Training Analyst architecture and schema proposal](docs/engineering/TRAINING-ANALYST.md). Existing training records and the current Groq review are unchanged.
 
 ```bash
 npm run validate:training-foundation

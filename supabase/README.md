@@ -17,7 +17,7 @@ NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
 ```
 
-`GROQ_API_KEY` is optional and is used only by the server-side Training Analyst route. The rebuilt-training flags are server-only rollout controls; both must equal exactly `true` before rebuilt application paths activate.
+The rebuilt-training flags are server-only rollout controls; both must equal exactly `true` before rebuilt application paths activate.
 
 ## Auth and security
 

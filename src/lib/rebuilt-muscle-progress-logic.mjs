@@ -75,3 +75,9 @@ export function rebuiltMuscleWeekRows(weekStart, volumeRows) {
   }
   return [...rows.values()];
 }
+
+/** Database muscle keys are snake_case; show "triceps_long_head" as "Triceps long head". @param {string} name */
+export function formatMuscleName(name) {
+  const words = name.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}

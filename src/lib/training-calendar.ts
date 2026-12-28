@@ -95,3 +95,8 @@ export function addDaysToDateKey(dateKey: string, days: number) {
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
+
+/** Display a stored calendar date (YYYY-MM-DD) as "Dec 26" without shifting its day. */
+export function shortDate(dateKey: string) {
+  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${dateKey}T12:00:00Z`));
+}
