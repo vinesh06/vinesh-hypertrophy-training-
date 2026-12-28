@@ -1,12 +1,4 @@
-# Training Analyst
-
-## Implemented read-only Analyst
-
-`/app/analyst` presents deterministic targets, equipment alternatives and weekly evidence using read-only, authenticated queries. The existing authenticated `/api/training-analyst` route now sends a bounded, minimised evidence summary to the existing Groq API only after resolving the server-side Supabase user. The Analyst has no write endpoint and no conversation is stored.
-
-The route derives identity from `auth.getUser()`, reuses the current dual rollout gate and data adapter, and bounds evidence to 24 completed sessions, 24 exercises and 36 logs per exercise. Before Groq receives it, the provider projection removes account, session, option and exercise IDs; it includes no profile data, credentials, cookies, tokens or unbounded database rows. Session/bodyweight reads include explicit ownership conditions plus RLS. No programme initialization occurs. Active-workout links supply a session ID validated against the authenticated account.
-
-Requests accept only a bounded question, optional session/exercise UUID and up to ten equipment labels. Unknown/write-like fields are rejected. The route checks a browser Origin when one is supplied, uses a 25-second timeout, caps request and provider-response size, validates malformed/provider output, rejects unsupported medical/recovery-style claims, and applies a best-effort per-instance limit of five requests per user in five minutes. The limit is not distributed across serverless instances and is not presented as an account-level abuse-control guarantee.
+# Training data notes
 
 ## Deterministic rules
 
@@ -33,17 +25,11 @@ The proposal and adapter ran in the disposable PostgreSQL 16 harness after migra
 
 Rollback can remove new functions/policies/tables/columns only before meaningful use. Once substitution events or preferences exist, a rollback must export them first; dropping schema cannot preserve those writes.
 
-The project owner reports that 0011 is applied to production. This local working session has not independently reverified the live RPC path; confirmation persistence and saved-preference behavior therefore remain unverified by an authenticated end-to-end test. Read-only Analyst suggestions cannot start sessions, log sets, complete workouts or save changes.
-
-## Configuration, limits and validation
-
-`GROQ_API_KEY` and `GROQ_MODEL` remain as configured for the existing Groq integration. No new provider, dependency or environment variable is introduced. The new coaching page works independently of AI configuration and does not store conversations in local storage.
-
-Run `npm run validate:training-foundation:postgres`, `npm run test:training-rebuild`, `npm run validate:training-foundation`, `npm run lint`, `npm run build`, and `git diff --check`. `npm run validate:training-rebuild:local` is an optional Auth/PostgREST integration test that refuses any non-local URL and requires a disposable local Supabase instance with the proposal applied. The focused tests mock Supabase reads and Groq responses; they verify ownership filters, payload minimisation, invalid input, provider failure, unsupported output and request limits, but do not make live Groq calls. The PostgreSQL harness executes the proposal only in its uniquely named disposable container and removes it through an EXIT trap.
+The project owner reports that 0011 is applied to production. This local working session has not independently reverified the live RPC path; confirmation persistence and saved-preference behavior therefore remain unverified by an authenticated end-to-end test.
 
 ## Historical workout migration applied; local UI awaits deployment
 
-`supabase/proposals/0012_historical_training_sessions.sql` is the forward-only schema artifact for atomically recording a completed historical rebuilt workout. The project owner reports that it has been applied to production; it remains in `proposals/` as the reviewed source record and must not be reapplied. It adds nullable `occurred_on` and historical idempotency metadata without backfilling existing sessions, then introduces an authenticated RPC which validates the owned active programme slot, complete exercise payload and set semantics before inserting a completed session and all dependent rows in one transaction. `completed_at` remains the audit timestamp; rebuilt history, Analyst evidence, weekly summaries and volume queries use `coalesce(occurred_on, scheduled_for)` for chronology. The date must be strictly earlier than the current date in the fixed product training timezone, `Asia/Kuala_Lumpur`; it never trusts a caller or mutable profile field.
+`supabase/proposals/0012_historical_training_sessions.sql` is the forward-only schema artifact for atomically recording a completed historical rebuilt workout. The project owner reports that it has been applied to production; it remains in `proposals/` as the reviewed source record and must not be reapplied. It adds nullable `occurred_on` and historical idempotency metadata without backfilling existing sessions, then introduces an authenticated RPC which validates the owned active programme slot, complete exercise payload and set semantics before inserting a completed session and all dependent rows in one transaction. `completed_at` remains the audit timestamp; rebuilt history, weekly summaries and volume queries use `coalesce(occurred_on, scheduled_for)` for chronology. The date must be strictly earlier than the current date in the fixed product training timezone, `Asia/Kuala_Lumpur`; it never trusts a caller or mutable profile field.
 
 The request fingerprint covers the slot, occurrence date and full exercise/set payload. A per-user request-ID advisory lock and the unique request index make identical concurrent retries stable; changed reuse fails before mutation. Historical entries must be strictly earlier than the authoritative current `Asia/Kuala_Lumpur` calendar date, so they cannot contend with the live session workflow for today. Direct browser `INSERT`/`UPDATE`/`DELETE` on rebuilt sessions is revoked from `PUBLIC`, `anon`, and `authenticated` because the current live adapter uses only existing `SECURITY DEFINER` session RPCs. `scripts/postgres-past-workout-proposal-tests.sql` and `scripts/validate-past-workout-proposal-local-postgres.sh` contain executable assertions for atomic creation/rollback, retries, cross-user rejection, live-session isolation, duplicate slot/date rejection, Malaysia-date/future-date checks, occurrence chronology, legacy-table non-mutation, and a deterministic two-connection retry: a dedicated local-only lock holder blocks the exact request-ID advisory lock, both worker connections must be observed waiting on it through `pg_stat_activity`, then the lock is released. The runner accepts only an explicitly opted-in loopback database whose name starts `past_workout_validation_`; before bootstrap it rejects any database containing an `auth` schema or public relation, type, or function, so a partial run cannot be reused. It applies the explicitly pinned 0001–0010 prerequisites plus required proposal 0011 and proposal 0012, and never creates or removes the database. It removes only its own `past_workout_validation_barrier` test table. The complete suite passed once on an isolated native PostgreSQL 16.15 loopback instance.
 
@@ -54,14 +40,12 @@ The rebuilt dashboard now obtains its weekly completed sessions through
 `training_sessions.scheduled_for`. The RPC returns only the authenticated
 user's completed sessions and aliases `coalesce(occurred_on, scheduled_for)`
 as its calendar date. That makes dashboard missed/completed status use the
-same actual-date rule as rebuilt history, Analyst evidence, weekly volume, and
+same actual-date rule as rebuilt history, weekly volume, and
 progress counts; `completed_at` is never used as the workout's calendar date.
 
 ## Rebuilt muscle progress
 
-When the dual rebuilt-training rollout is enabled, `/app/muscles` retains its
-legacy analytics as a separately labelled section and adds a rebuilt-only
-weekly section. It derives available Monday--Sunday buckets from the
+`/app/muscles` is a rebuilt-only weekly view. It derives available Monday--Sunday buckets from the
 authenticated athlete's persisted completed-session chronology, then loads the
 selected bucket through `training_muscle_volume`; it does not silently discard
 older training behind a fixed recent-week window. That RPC counts only
@@ -78,3 +62,17 @@ external-load volume uses primary mappings only, matching its direct-set
 summary. Rebuilt Progress preserves genuine empty results, but presents a safe
 unavailable state when its active-programme or analytics reads fail; server
 diagnostics name only the failed query in development.
+
+## Home and Progress metrics
+
+With the rebuilt rollout on, Home and Progress read only the rebuilt tables;
+the legacy `workout_sessions` cards appear only when the rollout is off.
+`loadCompletedTrainingLog` supplies the sessions and
+`src/lib/rebuilt-progress-logic.mjs` derives every figure:
+
+- Consistency and streak use the active programme's slots from its
+  `start_date`. A planned workout is complete if its slot was finished in the
+  same Monday-Sunday week. Today counts only once it is done.
+- Records and trends use the active programme only. V2 and V3 logged the same
+  dumbbell exercises with different load conventions, so they do not compare.
+- A first-ever performance is a baseline, not a personal record.

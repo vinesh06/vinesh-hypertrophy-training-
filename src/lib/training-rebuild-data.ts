@@ -21,6 +21,7 @@ import type {
 } from "./training-rebuild-types";
 import { historicalWorkoutPayload, validateHistoricalWorkoutSubmission } from "./historical-workout-logic.mjs";
 import { VINESH_HYPERTROPHY_V2_PROGRAMME_NAME, VINESH_HYPERTROPHY_V3_PROGRAMME_NAME, classifyV2ProgrammeSelection, classifyV3ProgrammeSelection, selectPreviousComparablePerformance, selectRecentComparablePerformances, validateRebuiltSessionSubstitutionRequest, validateTrainingSessionExerciseSkip } from "./training-rebuild-logic.mjs";
+import type { LoggedSession } from "./rebuilt-progress-logic.mjs";
 import { isDeloadWeek, resolveProgrammeWeek } from "./training-programme-cycle.mjs";
 
 /**
@@ -821,6 +822,40 @@ export async function loadRecentPerformancesForTrainingSlot(
     ? performances.filter((performance) => !isDeloadWeek(resolveProgrammeWeek(options.programmeStartDate!, performance.scheduledFor, options.cycleRestart ?? null).weekNumber))
     : performances;
   return { data: nonDeload.slice(0, limit), error: null };
+}
+
+/**
+ * Completed sessions with their working sets, newest first: the single source
+ * for records, trends, consistency and recent activity. 300 sessions is over a
+ * year of five-day training.
+ */
+export async function loadCompletedTrainingLog(client: RebuiltTrainingClient): Promise<RebuiltDataResult<LoggedSession[]>> {
+  const { data, error } = await client
+    .from("training_sessions")
+    .select("id, training_slot_id, scheduled_for, occurred_on, training_program_slots(name), training_session_exercises(exercise_id, exercise_name_snapshot, training_set_logs(set_kind, set_number, load_kg, assistance_kg, reps))")
+    .not("completed_at", "is", null)
+    .order("scheduled_for", { ascending: false })
+    .limit(300);
+  if (error) return databaseFailure(error);
+  return {
+    data: ((data || []) as RawRecord[]).map((row) => {
+      const slot = Array.isArray(row.training_program_slots) ? row.training_program_slots[0] : row.training_program_slots;
+      return {
+        id: text(row.id),
+        slotId: text(row.training_slot_id),
+        slotName: slot ? text(asRecord(slot).name) : "",
+        date: text(row.occurred_on) || text(row.scheduled_for),
+        exercises: ((row.training_session_exercises || []) as RawRecord[]).map((exercise) => ({
+          exerciseId: text(exercise.exercise_id),
+          name: text(exercise.exercise_name_snapshot),
+          sets: ((exercise.training_set_logs || []) as RawRecord[])
+            .filter((set) => set.set_kind === "working")
+            .map((set) => ({ setNumber: number(set.set_number), loadKg: nullableNumber(set.load_kg), assistanceKg: nullableNumber(set.assistance_kg), reps: number(set.reps) })),
+        })),
+      };
+    }),
+    error: null,
+  };
 }
 
 export async function loadRebuiltPersonalRecords(client: RebuiltTrainingClient): Promise<RebuiltDataResult<TrainingPersonalRecord[]>> {

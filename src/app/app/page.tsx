@@ -8,8 +8,6 @@ import { StatCard } from "@/components/ui/stat-card";
 import { ProgramInstaller } from "@/components/app/program-installer";
 import { createClient } from "@/lib/supabase/server";
 import { trainingStreak } from "@/lib/training-intelligence";
-import { canUseTrainingAnalyst } from "@/lib/training-analyst";
-import { TrainingAnalystCard } from "@/components/app/training-analyst-card";
 import {
   WeeklyTrainingOverview,
   type WeeklyWorkout,
@@ -20,10 +18,13 @@ import {
   localDayOfWeek,
   localWeekdayLabel,
   localWeekStart,
+  shortDate,
 } from "@/lib/training-calendar";
 import { userTrainingTimeZone } from "@/lib/training-calendar-server";
 import { isRebuiltTrainingRolloutEnabled } from "@/lib/training-rebuild-rollout";
-import { loadActiveRebuiltProgramme } from "@/lib/training-rebuild-data";
+import { loadActiveRebuiltProgramme, loadCompletedTrainingLog } from "@/lib/training-rebuild-data";
+import { formatBestSet, personalRecords, plannedWorkouts, planSessions, workoutStreak } from "@/lib/rebuilt-progress-logic.mjs";
+import { formatMuscleName } from "@/lib/rebuilt-muscle-progress-logic.mjs";
 import { buildRebuiltWeeklyCompletionState, rebuiltPrimaryExternalLoadVolume, resolveScheduledTrainingSlot } from "@/lib/training-rebuild-logic.mjs";
 type WorkoutDay = {
   id: string;
@@ -111,6 +112,7 @@ export default async function AppHomePage() {
   const rebuiltTodaySlot = rebuiltProgram
     ? resolveScheduledTrainingSlot(rebuiltProgram.slots, localDay)
     : null;
+  const trainingLogResult = rebuiltProgram ? await loadCompletedTrainingLog(supabase) : { data: [], error: null };
   const [rebuiltWeeklySessionsResult, rebuiltActiveSessionResult, rebuiltVolumeResult] = rebuiltProgram
     ? await Promise.all([
         // The RPC aliases coalesce(occurred_on, scheduled_for) as
@@ -322,7 +324,7 @@ export default async function AppHomePage() {
       .reduce<Record<string, { name: string; directSets: number }>>(
         (summary, row) => {
           const current = summary[row.muscle_name] || {
-            name: row.muscle_name,
+            name: formatMuscleName(row.muscle_name),
             directSets: 0,
           };
           current.directSets += Number(row.credited_sets);
@@ -342,6 +344,18 @@ export default async function AppHomePage() {
         rebuiltVolumeResult.error),
   );
   const rebuiltCompletedWorkouts = rebuiltCompletionState.completedSessions;
+  const trainingLog = trainingLogResult.data || [];
+  const rebuiltStreak = rebuiltProgram
+    ? workoutStreak(plannedWorkouts({ slots: rebuiltProgram.slots, sessions: trainingLog, startDate: rebuiltProgram.program.startDate, today: localDateKey(timeZone, now) }))
+    : 0;
+  const latestRecord = rebuiltProgram ? personalRecords(planSessions(trainingLog, rebuiltProgram.slots)).latest : null;
+  const recentWorkouts = rebuiltEnabled
+    ? trainingLog.slice(0, 3).map((session) => ({ id: session.id, name: session.slotName, date: shortDate(session.date) }))
+    : recent.map((session) => ({
+        id: session.id,
+        name: (Array.isArray(session.workout_days) ? session.workout_days[0] : session.workout_days)?.name,
+        date: shortDate(localDateKey(timeZone, new Date(session.completed_at))),
+      }));
   const rebuiltHasMissedWorkout = rebuiltWeekWorkouts.some(
     (workout) => workout.status === "missed",
   );
@@ -488,7 +502,7 @@ export default async function AppHomePage() {
       )}
       <section>
         <h2 className="mb-4 text-sm font-semibold tracking-wide text-zinc-300">
-          {rebuiltEnabled ? "LEGACY TRAINING SNAPSHOT" : "TRAINING SNAPSHOT"}
+          TRAINING SNAPSHOT
         </h2>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <StatCard
@@ -497,44 +511,22 @@ export default async function AppHomePage() {
               bodyweight ? Number(bodyweight.weight).toFixed(1) + " kg" : "—"
             }
             detail={
-              bodyweight
-                ? rebuiltEnabled
-                  ? "Shared athlete measurement"
-                  : "Latest check-in"
-                : "No check-ins yet"
+              bodyweight ? "Latest check-in" : "No check-ins yet"
             }
           />
-          <StatCard
-            label={rebuiltEnabled ? "Legacy this week" : "This week"}
-            value={
-              program ? `${completedWorkouts} / ${plannedDays.length}` : "—"
-            }
-            detail={
-              rebuiltEnabled ? "Completed legacy workouts" : "Completed workouts"
-            }
-          />
-          <StatCard
-            label={
-              rebuiltEnabled ? "Legacy training streak" : "Training streak"
-            }
-            value={streak ? streak + " day" + (streak === 1 ? "" : "s") : "—"}
-            detail={
-              streak
-                ? rebuiltEnabled
-                  ? "Legacy consecutive days"
-                  : "Consecutive days"
-                : "No active streak"
-            }
-          />
-          <StatCard
-            label={rebuiltEnabled ? "Latest legacy PR" : "Latest PR"}
-            value={recentRecord ? "Tracked" : "—"}
-            detail={
-              recentRecord
-                ? recentRecord.exercise_name
-                : "Your first PR will appear here"
-            }
-          />
+          {rebuiltEnabled ? (
+            <>
+              <StatCard label="This week" value={rebuiltProgram && !rebuiltOverviewUnavailable ? `${rebuiltCompletedWorkouts} / ${rebuiltProgram.slots.length}` : "—"} detail="Completed workouts" />
+              <StatCard label="Workout streak" value={rebuiltStreak ? String(rebuiltStreak) : "—"} detail={trainingLogResult.error ? "Couldn’t load your workouts" : rebuiltStreak ? "Planned workouts in a row" : "No active streak"} />
+              <StatCard label="Latest PR" value={latestRecord ? formatBestSet(latestRecord.set) : "—"} detail={trainingLogResult.error ? "Couldn’t load your workouts" : latestRecord ? `${latestRecord.name} · ${shortDate(latestRecord.date)}` : "Your first PR will appear here"} />
+            </>
+          ) : (
+            <>
+              <StatCard label="This week" value={program ? `${completedWorkouts} / ${plannedDays.length}` : "—"} detail="Completed workouts" />
+              <StatCard label="Training streak" value={streak ? streak + " day" + (streak === 1 ? "" : "s") : "—"} detail={streak ? "Consecutive days" : "No active streak"} />
+              <StatCard label="Latest PR" value={recentRecord ? "Tracked" : "—"} detail={recentRecord ? recentRecord.exercise_name : "Your first PR will appear here"} />
+            </>
+          )}
         </div>
       </section>
       <section className="grid gap-5 lg:grid-cols-2">
@@ -542,10 +534,10 @@ export default async function AppHomePage() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-bold tracking-[0.14em] text-zinc-500">
-                {rebuiltEnabled ? "LEGACY RECENT ACTIVITY" : "RECENT ACTIVITY"}
+                RECENT ACTIVITY
               </p>
               <h2 className="mt-1 text-lg font-semibold">
-                {rebuiltEnabled ? "Completed legacy workouts" : "Completed workouts"}
+                Completed workouts
               </h2>
             </div>
             <Link
@@ -555,31 +547,20 @@ export default async function AppHomePage() {
               History →
             </Link>
           </div>
-          {recent.length ? (
+          {trainingLogResult.error ? (
+            <p className="mt-4 text-sm text-zinc-500">Recent workouts couldn’t be loaded. Please try again shortly.</p>
+          ) : recentWorkouts.length ? (
             <div className="mt-4 space-y-3">
-              {recent.map((session) => {
-                const day = Array.isArray(session.workout_days)
-                  ? session.workout_days[0]
-                  : session.workout_days;
-                return (
-                  <Link
-                    key={session.id}
-                    href={`/app/history/${session.id}`}
-                    className="flex items-center justify-between rounded-xl border border-white/[0.07] px-3 py-3 transition hover:border-lime-300/20"
-                  >
-                    <span className="text-sm font-medium">
-                      {day?.name || "Workout"}
-                    </span>
-                    <span className="text-xs text-zinc-500">
-                      {new Intl.DateTimeFormat("en", {
-                        month: "short",
-                        day: "numeric",
-                        timeZone,
-                      }).format(new Date(session.completed_at))}
-                    </span>
-                  </Link>
-                );
-              })}
+              {recentWorkouts.map((workout) => (
+                <Link
+                  key={workout.id}
+                  href={`/app/history/${workout.id}`}
+                  className="flex items-center justify-between rounded-xl border border-white/[0.07] px-3 py-3 transition hover:border-lime-300/20"
+                >
+                  <span className="text-sm font-medium">{workout.name || "Workout"}</span>
+                  <span className="text-xs text-zinc-500">{workout.date}</span>
+                </Link>
+              ))}
             </div>
           ) : (
             <div className="mt-4 rounded-xl border border-dashed border-white/[0.08] px-3 py-3 text-sm leading-6 text-zinc-500">
@@ -588,7 +569,7 @@ export default async function AppHomePage() {
             </div>
           )}
         </Card>
-        <div className="space-y-5">
+        <div>
           <Card>
             <p className="text-xs font-bold tracking-[0.14em] text-zinc-500">
               TRAINING INSIGHT
@@ -616,32 +597,6 @@ export default async function AppHomePage() {
               </Link>
             </div>
           </Card>
-          <div className="space-y-3">
-            <Link
-              href="/app/analyst"
-              className="group block rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-lime-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090b0f]"
-            >
-              <Card className="border-lime-300/20 bg-gradient-to-br from-lime-300/[0.08] to-white/[0.02] transition-colors group-hover:border-lime-300/35">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-bold tracking-[0.14em] text-lime-200">
-                      AI TRAINING ANALYST
-                    </p>
-                    <h2 className="mt-1 text-lg font-semibold">
-                      Review your next best move
-                    </h2>
-                    <p className="mt-2 text-sm leading-6 text-zinc-400">
-                      Explore evidence-based targets and exercise alternatives.
-                    </p>
-                  </div>
-                  <span className="shrink-0 text-sm font-semibold text-lime-200 transition-transform group-hover:translate-x-0.5">
-                    Open →
-                  </span>
-                </div>
-              </Card>
-            </Link>
-            <TrainingAnalystCard available={canUseTrainingAnalyst()} />
-          </div>
         </div>
       </section>
     </div>
